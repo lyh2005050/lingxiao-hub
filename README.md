@@ -17,7 +17,7 @@
 - 分组导航，支持置顶、隐藏、拖拽排序，链接带图标与描述
 - 天气卡片：实况 8 项、7 天预报、24 小时曲线、空气质量、生活指数、气象预警
 - 在线电台：Jamendo 曲库代理，带缓存，不暴露 client_id 到前端
-- AI 助手（默认停用）：后端代理调用 DeepSeek，页面不接触 API key，限长限条数并按 IP 限流；`.env` 置 `AI_ENABLED=true` 后开启
+- AI 助手（后台内，默认停用）：仅后台会话可用，后端代理调用 DeepSeek，页面不接触 API key，限长限条数并按 IP 限流；在后台「维护」页勾选启用并保存
 - 访问统计与最近访问日志
 - 200+ 套配色可选，深浅色跟随系统
 - 节日自动换肤（跨年、春节等）
@@ -69,12 +69,13 @@ python3 serve.py  # 默认监听 80，需要 root；改 PORT=8080 可免 root �
 | `IN_KEY` | 空 | IndexNow 密钥，根目录需放同名 `{key}.txt` |
 | `IN_SITE` | `https://example.com` | 站点地址，IndexNow 提交时用 |
 | `IN_HOST` | `example.com` | 对应主机名，需与 `IN_SITE` 一致 |
-| `AI_ENABLED` | `false` | AI 助手总开关，默认停用；改 `true` 并填好 `DS_KEY` 才对外提供 |
-| `DS_KEY` | 空 | DeepSeek API Key，`AI_ENABLED=true` 后生效，留空则返回 503 |
+| `DS_KEY` | 空 | DeepSeek API Key；后台「维护」页启用 AI 助手后生效，留空返回 503 |
 | `DS_HOST` | `https://api.deepseek.com` | AI 接口地址，可换第三方 OpenAI 兼容平台 |
 | `DS_MODEL` | `deepseek-chat` | 模型名，另可选 `deepseek-reasoner` |
 | `DS_MAX_TOKENS` | `1024` | 单次回复最大 token |
 | `DS_TIMEOUT` | `25` | 上游请求超时秒数 |
+
+> AI 助手的启用开关不读环境变量，保存在后台维护配置 `ai_enabled`（默认关闭）；公开前台不放入口，`/api/ai` 仅后台会话可调用。
 
 ## 部署
 

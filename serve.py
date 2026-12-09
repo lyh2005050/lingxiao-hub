@@ -168,7 +168,7 @@ def _parse_bj_dt(s):
 
 
 def _default_mt_conf():
-    return {"enabled": False, "windows": [], "updated_at": ""}
+    return {"enabled": False, "windows": [], "updated_at": "", "ai_enabled": False}
 
 
 def _load_mt_conf():
@@ -191,6 +191,7 @@ def _load_mt_conf():
                         })
                 conf["windows"] = clean
             conf["updated_at"] = str(data.get("updated_at") or "")
+            conf["ai_enabled"] = bool(data.get("ai_enabled", False))
     except FileNotFoundError:
         _save_mt_conf(conf)
     except Exception:
@@ -702,8 +703,7 @@ IN_ENDPOINT = os.environ.get("IN_ENDPOINT", "https://api.indexnow.org/indexnow")
 IN_TRIGGER_TOKEN = os.environ.get("IN_TRIGGER_TOKEN", "")
 
 # ---- AI 助手（DeepSeek 官方，OpenAI 兼容接口）----
-# AI_ENABLED=false 时前端不显示入口、/api/ai 直接返回停用；代码保留以便随时恢复。
-AI_ENABLED = os.environ.get("AI_ENABLED", "false").lower() in ("1", "true", "yes", "on")
+# 启用开关由后台维护配置 ai_enabled 控制（默认关闭），此处只保留上游连接参数。
 DS_KEY = os.environ.get("DS_KEY", "")
 DS_HOST = os.environ.get("DS_HOST", "https://api.deepseek.com").rstrip("/")
 DS_MODEL = os.environ.get("DS_MODEL", "deepseek-chat")
@@ -1304,9 +1304,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return None
 
-    def _handle_ai(self):
-        """公开的 AI 对话代理：限长、限条数、按 IP 限流，key 不回传前端。"""
-        if not AI_ENABLED:
+    def _handle_ai(self, conf):
+        """后台会话内的 AI 对话代理：限长、限条数、按 IP 限流，key 不回传前端。"""
+        if not conf.get("ai_enabled"):
             self._send_json(503, {"ok": False, "error": "AI 助手已停用"})
             return
         if not DS_KEY:
@@ -1352,7 +1352,11 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         q = urllib.parse.parse_qs(urlparse(self.path).query)
         if path == "/api/ai":
-            self._handle_ai()
+            ok, conf = self._mt_auth(q)
+            if not ok:
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            self._handle_ai(conf)
             return
         if path == "/admin/login":
             self._handle_login()
@@ -1384,6 +1388,7 @@ class Handler(BaseHTTPRequestHandler):
                     "enabled": bool(w.get("enabled", True)),
                 })
             conf["enabled"] = bool(data.get("enabled", False))
+            conf["ai_enabled"] = bool(data.get("ai_enabled", False))
             conf["windows"] = wins
             with _mt_lock:
                 _save_mt_conf(conf)
@@ -1559,6 +1564,13 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
 .log{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--sub);white-space:pre-wrap}
 .win{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;border-bottom:1px dashed var(--line)}
 .win input[data-f=start],.win input[data-f=end]{width:150px}
+.ai-log{display:flex;flex-direction:column;gap:10px;max-height:280px;overflow-y:auto;margin:10px 0}
+.ai-msg{max-width:86%;padding:9px 12px;border-radius:12px;font-size:13px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+.ai-msg.user{align-self:flex-end;background:var(--acc);color:#fff;border-bottom-right-radius:4px}
+.ai-msg.bot{align-self:flex-start;background:var(--panel2);color:var(--txt);border-bottom-left-radius:4px}
+.ai-msg.sys{align-self:center;background:transparent;color:var(--sub);font-size:12px;max-width:100%;text-align:center}
+.ai-row{display:flex;gap:8px}
+.ai-input{flex:1;min-width:0}
 </style></head><body class="__BODY_CLS__"><div class="wrap">
 <h1>🛠️ 站点后台</h1>
 <div class="note">登录会话 12 小时有效；改动保存后即时生效。</div>
@@ -1624,6 +1636,16 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
   <div class="card"><b>定时维护窗口（北京时间）</b>
     <div id="wins"></div>
     <button class="add" id="add-win">+ 添加窗口</button>
+  </div>
+  <div class="card">
+    <b>AI 助手</b>
+    <label class="row"><input type="checkbox" id="ai-enabled"> 启用 AI 助手（点下方“保存维护配置”后生效）</label>
+    <div class="ai-log" id="ai-log"></div>
+    <div class="ai-row">
+      <input class="ai-input" id="ai-input" type="text" placeholder="问点什么…" maxlength="1200" autocomplete="off">
+      <button class="act" id="ai-send">发送</button>
+    </div>
+    <div class="note" style="margin-top:8px">仅后台会话可用，页面不接触 API key；回答仅供参考。</div>
   </div>
   <div class="bar"><button class="act" id="save-mt">保存维护配置</button>
   <button class="ghost" id="logout">退出登录</button></div>
@@ -1905,6 +1927,7 @@ async function loadLogs(){
 // ===== 维护 =====
 function renderMt(){
   document.getElementById("enabled").checked=MT.enabled;
+  document.getElementById("ai-enabled").checked=!!MT.ai_enabled;
   const box=document.getElementById("wins");
   box.innerHTML=MT.windows.length?MT.windows.map((w,i)=>
     '<div class="win"><label class="chk">启用 <input type="checkbox" data-f="enabled" data-i="'+i+'" '+(w.enabled?"checked":"")+'></label>'+
@@ -1935,6 +1958,7 @@ async function saveMt(ev){
       MT.windows[i].end=row.querySelector('[data-f=end]').value.trim();
     }
   });
+  MT.ai_enabled=document.getElementById("ai-enabled").checked;
   try{
     const {data}=await apiFetch("/api/admin/maintain",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(MT)});
     msg(data&&data.ok?("已保存"+(data.active?"（当前维护中）":"（当前正常）")):("失败："+((data&&data.error)||"")));
@@ -1944,6 +1968,42 @@ async function saveMt(ev){
 }
 document.getElementById("save-mt").onclick=saveMt;
 document.getElementById("logout").onclick=async()=>{try{await apiFetch("/admin/logout",{method:"POST"});}catch(e){}location.href="/admin/maintain";};
+
+// ===== 后台 AI 助手 =====
+const aiMsgs=[]; let aiBusy=false;
+function aiAdd(role,text,cls){
+  const el=document.createElement("div");
+  el.className="ai-msg "+(cls||role);
+  el.textContent=text;
+  const box=document.getElementById("ai-log");
+  box.appendChild(el); box.scrollTop=box.scrollHeight;
+  return el;
+}
+async function aiSend(){
+  if(aiBusy)return;
+  const input=document.getElementById("ai-input");
+  const q=input.value.trim();
+  if(!q)return;
+  input.value="";
+  aiMsgs.push({role:"user",content:q});
+  aiAdd("user",q);
+  aiBusy=true; document.getElementById("ai-send").disabled=true;
+  const typing=aiAdd("bot","正在思考…","bot");
+  try{
+    const {status,data}=await apiFetch("/api/ai",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:aiMsgs.slice(-12)})});
+    typing.remove();
+    if(!data||!data.ok){aiAdd("sys",(data&&data.error)||("出错了（HTTP "+status+"）"));return;}
+    aiMsgs.push({role:"assistant",content:data.reply});
+    aiAdd("bot",data.reply);
+  }catch(e){
+    typing.remove();
+    aiAdd("sys","网络异常，请稍后再试");
+  }finally{
+    aiBusy=false; document.getElementById("ai-send").disabled=false; input.focus();
+  }
+}
+document.getElementById("ai-input").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();aiSend();}});
+document.getElementById("ai-send").onclick=aiSend;
 
 async function init(){
   try{
