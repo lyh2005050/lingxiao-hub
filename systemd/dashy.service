@@ -1,0 +1,18 @@
+[Unit]
+Description=Lingxiao Hub - personal navigation dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/dashy
+EnvironmentFile=-/opt/dashy/.env
+Environment=PORT=80
+Environment=WATCHDOG_SEC=30
+ExecStart=/usr/bin/python3 /opt/dashy/serve.py
+Restart=always
+RestartSec=5
+WatchdogSec=30
+
+[Install]
+WantedBy=multi-user.target

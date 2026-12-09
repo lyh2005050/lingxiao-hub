@@ -1,0 +1,973 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#ffe6f0">
+<meta name="description" content="凌霄中枢 · 个人静态导航面板，汇总无线电/SDR、服务器运维、安全漏洞等常用入口，接入本地天气与 Jamendo 独立音乐人 CC 授权音乐展示。">
+<title>凌霄中枢</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛰️</text></svg>">
+<style>
+  @font-face{
+    font-family:"HuaKangGirl";
+    src:url("fonts/huakang-girl.woff2") format("woff2");
+    font-weight:400; font-style:normal; font-display:swap;
+  }
+  :root{
+    --font-hand:"HuaKangGirl","STKaiti","KaiTi","PingFang SC","Microsoft YaHei",sans-serif;
+    --bg:#fff0f5; --panel:#ffffff; --panel2:#ffeef5; --line:#f6d3e2;
+    --txt:#4a2535; --sub:#9a6678; --acc:#e04b8f; --acc-dim:rgba(224,75,143,.12);
+    --bg-grad:linear-gradient(160deg,#ffe6f0 0%,#ffd9e8 48%,#ffeef5 100%);
+  }
+  /* ===== 节日红皮肤（跨年夜 / 春节，命中日期后由 JS 给 body 加 .festival-red）===== */
+  body.festival-red{
+    --bg:#3a1111; --panel:#4a1818; --panel2:#5a2020; --line:#6e2c2c;
+    --txt:#fdeeee; --sub:#d9a3a3; --acc:#ff5147; --acc-dim:rgba(255,81,71,.20);
+    --bg-grad:linear-gradient(160deg,#4a1414 0%,#5c1b1b 48%,#6e2424 100%);
+    font-family:"STKaiti","KaiTi","Kaiti SC","PingFang SC","Microsoft YaHei",sans-serif;
+  }
+  /* ===== 后台可选深色皮肤 ===== */
+  body.theme-dark{
+    --bg:#16181d; --panel:#22262e; --panel2:#2c313b; --line:#3a404c;
+    --txt:#eceff4; --sub:#9aa4b2; --acc:#7aa2f7; --acc-dim:rgba(122,162,247,.16);
+    --bg-grad:linear-gradient(160deg,#16181d 0%,#1d2128 48%,#20242c 100%);
+  }
+  /* ===== 首页公告横幅（后台可配）===== */
+  .announce{background:var(--panel2);border:1px solid var(--line);border-left:4px solid var(--acc);
+    border-radius:12px;padding:11px 14px;margin-bottom:18px;font-size:13.5px;color:var(--txt);line-height:1.6}
+  .announce:empty{display:none}
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;}
+  body{background:var(--bg-grad);background-attachment:fixed;color:var(--txt);
+    font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.6;min-height:100%;padding:18px 18px 64px;}
+  .wrap{max-width:1180px;margin:0 auto;}
+
+  /* ===== 顶部 ===== */
+  header.top{position:sticky;top:0;z-index:10;background:var(--bg);
+    padding:14px 0 12px;border-bottom:1px solid var(--line);margin-bottom:24px;}
+  .top-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
+  .logo{font-family:var(--font-hand);font-size:21px;font-weight:700;display:flex;align-items:center;gap:8px;}
+  .logo span{color:var(--acc);}
+  .clock{margin-left:auto;text-align:right;color:var(--sub);font-size:13px;line-height:1.4;}
+  .clock b{color:var(--txt);font-size:15px;font-variant-numeric:tabular-nums;}
+  .weather{display:flex;align-items:center;gap:6px;color:var(--txt);font-size:15px;white-space:nowrap;}
+  .weather .w-icon{font-size:20px;}
+  .weather .w-loc{color:var(--sub);font-size:12px;}
+  .weather .w-pos{color:var(--acc);font-size:11px;white-space:nowrap;}
+  .src-link{flex:none;color:var(--sub);font-size:11px;text-decoration:none;white-space:nowrap;
+    border:1px solid var(--line);border-radius:8px;padding:2px 8px;}
+  .src-link:hover{color:var(--acc);border-color:var(--acc);}
+  .admin-link{flex:none;color:var(--acc);font-size:11px;text-decoration:none;white-space:nowrap;
+    border:1px solid var(--acc);border-radius:8px;padding:3px 9px;}
+  .admin-link:hover{background:var(--acc);color:#fff;}
+  .search{flex:1;min-width:160px;}
+  .search input{width:100%;background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    color:var(--txt);padding:10px 14px;font-size:15px;outline:none;}
+  .search input::placeholder{color:var(--sub);}
+  .search input:focus{border-color:var(--acc);}
+
+  /* ===== 分组 ===== */
+  section.group{margin-bottom:26px;}
+  .group-head{display:flex;align-items:center;gap:10px;cursor:pointer;user-select:none;
+    padding:8px 4px;}
+  .group-head .g-icon{font-size:18px;}
+  .group-head .g-title{font-family:var(--font-hand);font-size:17px;font-weight:600;}
+  .group-head .g-count{color:var(--sub);font-size:12px;}
+  .group-head .arrow{margin-left:auto;color:var(--sub);transition:transform .2s;}
+  section.group.collapsed .arrow{transform:rotate(-90deg);}
+  .group-body{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;margin-top:14px;}
+  section.group.collapsed .group-body{display:none;}
+
+  /* ===== 链接卡片 ===== */
+  a.card{display:flex;align-items:center;gap:13px;background:var(--panel);border:1px solid var(--line);
+    border-radius:15px;padding:16px;text-decoration:none;color:var(--txt);
+    transition:border-color .15s,transform .15s,background .15s;}
+  a.card:hover{border-color:var(--acc);background:var(--panel2);transform:translateY(-2px);}
+  a.card .c-icon{flex:none;width:46px;height:46px;border-radius:12px;background:var(--acc-dim);
+    display:flex;align-items:center;justify-content:center;font-size:24px;}
+  a.card .c-text{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px;}
+  a.card .c-name{font-family:var(--font-hand);font-size:16.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  a.card .c-desc{font-size:13px;color:var(--sub);line-height:1.45;
+    word-break:break-word;overflow-wrap:anywhere;
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
+
+  .empty{text-align:center;color:var(--sub);padding:50px 0;font-size:14px;display:none;}
+
+  footer.foot{margin-top:40px;padding-top:16px;border-top:1px solid var(--line);color:var(--sub);font-size:12px;}
+  footer.foot code{background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:1px 6px;}
+  footer.foot .beian{margin-top:8px;}
+  footer.foot .beian a{color:var(--sub);text-decoration:none;}
+  footer.foot .beian a:hover{color:var(--acc);}
+
+  /* ====== 天气预警条 ====== */
+  .alerts{display:flex;flex-direction:column;gap:10px;margin-bottom:22px;}
+  .alert{border:1px solid var(--line);border-left:5px solid var(--sub);border-radius:13px;
+    background:var(--panel);padding:13px 15px;}
+  .alert .a-top{display:flex;align-items:center;gap:9px;cursor:pointer;user-select:none;}
+  .alert .a-icon{flex:none;font-size:19px;}
+  .alert .a-badge{flex:none;font-size:11px;font-weight:700;padding:2px 9px;border-radius:6px;color:#fff;white-space:nowrap;}
+  .alert .a-title{font-family:var(--font-hand);flex:1;font-size:15px;font-weight:700;line-height:1.4;}
+  .alert .a-meta{color:var(--sub);font-size:12px;margin-top:5px;}
+  .alert .a-body{display:none;margin-top:8px;font-size:13px;color:var(--sub);line-height:1.65;
+    white-space:pre-wrap;overflow-wrap:anywhere;}
+  .alert.open .a-body{display:block;}
+  .alert .a-inst{margin-top:6px;color:var(--txt);}
+  .alerts-src{margin-top:2px;color:var(--sub);font-size:11px;}
+  .alerts-none{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--sub);
+    border:1px dashed var(--line);border-radius:12px;padding:10px 14px;}
+  .w-alert-tag{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:700;
+    padding:2px 9px;border-radius:7px;color:#fff;margin-left:6px;white-space:nowrap;}
+  .al-red{border-color:rgba(224,69,58,.55);border-left-color:#e0453a;background:rgba(224,69,58,.10);}
+  .al-red .a-badge{background:#e0453a;color:#fff;}
+  .al-orange{border-color:rgba(240,138,36,.5);border-left-color:#f08a24;background:rgba(240,138,36,.10);}
+  .al-orange .a-badge{background:#f08a24;color:#fff;}
+  .al-yellow{border-color:rgba(232,197,58,.45);border-left-color:#e8c53a;background:rgba(232,197,58,.10);}
+  .al-yellow .a-badge{background:#e8c53a;color:#3a2f00;}
+  .al-blue{border-color:rgba(46,125,224,.45);border-left-color:#2e7de0;background:rgba(46,125,224,.09);}
+  .al-blue .a-badge{background:#2e7de0;color:#fff;}
+  .al-green{border-color:rgba(61,220,132,.4);border-left-color:#3ddc84;background:rgba(61,220,132,.09);}
+  .al-green .a-badge{background:#3ddc84;color:#06281a;}
+  .al-gray{border-color:var(--line);border-left-color:#8b95a7;background:var(--panel);}
+  .al-gray .a-badge{background:#8b95a7;color:#fff;}
+
+  /* ====== 实况详情网格 ====== */
+  .now-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:10px;margin-bottom:16px;}
+  .now-grid:empty{display:none;}
+  .nw-cell{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;}
+  .nw-cell .nw-label{font-size:11px;color:var(--sub);}
+  .nw-cell .nw-val{font-size:15px;font-weight:600;margin-top:2px;}
+  .nw-cell .nw-val small{font-size:10px;color:var(--sub);font-weight:400;}
+
+  /* ====== 空气质量 ====== */
+  .air{display:none;gap:12px;margin-bottom:16px;flex-wrap:wrap;}
+  .air.show{display:flex;}
+  .air-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:13px 15px;min-width:150px;flex:1;}
+  .air-card .a-label{font-size:12px;color:var(--sub);}
+  .air-card .a-main{display:flex;align-items:baseline;gap:8px;margin-top:4px;}
+  .air-card .a-val{font-size:24px;font-weight:700;}
+  .air-card .a-unit{font-size:11px;color:var(--sub);}
+  .air-card .a-cat{font-size:13px;font-weight:600;padding:2px 10px;border-radius:7px;color:#fff;}
+  .air-card .a-sub{font-size:12px;color:var(--sub);margin-top:5px;}
+
+  .idx-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-bottom:16px;}
+  .idx-grid:empty{display:none;}
+  .idx-card{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:12px 13px;}
+  .idx-top{display:flex;align-items:center;gap:7px;}
+  .idx-icon{font-size:18px;}
+  .idx-name{font-size:12.5px;color:var(--sub);flex:1;}
+  .idx-cat{font-size:12px;font-weight:600;color:var(--acc);}
+  .idx-text{font-size:12px;color:var(--txt);line-height:1.55;margin-top:6px;}
+
+  .wx-links{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px;}
+  .wx-link{font-size:12.5px;color:var(--sub);border:1px solid var(--line);border-radius:10px;padding:8px 13px;text-decoration:none;background:var(--panel);}
+  .wx-link:hover{color:var(--acc);border-color:var(--acc);}
+
+  /* ====== 24 小时逐小时 ====== */
+  .hourly{display:none;margin-bottom:16px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:13px 10px 8px;overflow-x:auto;}
+  .hourly.show{display:block;}
+  .hourly svg{display:block;min-width:640px;}
+  .hourly .hl-title{font-size:12.5px;color:var(--sub);margin:0 5px 8px;}
+
+  /* ====== 未来 7 天预报 ====== */
+  .forecast{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:10px;margin-bottom:22px;}
+  .forecast:empty{display:none;}
+  .fc-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:13px 14px;
+    display:flex;flex-direction:column;gap:6px;}
+  .fc-card .fc-date{font-size:13px;font-weight:600;}
+  .fc-card .fc-main{display:flex;align-items:center;gap:8px;}
+  .fc-card .fc-icon{font-size:22px;}
+  .fc-card .fc-cond{font-size:13px;}
+  .fc-card .fc-night{font-size:11.5px;color:var(--sub);}
+  .fc-card .fc-temp{font-size:13.5px;font-weight:600;margin-top:auto;}
+  .fc-card .fc-temp .lo{color:var(--sub);font-weight:400;}
+  .fc-card .fc-wind{font-size:11px;color:var(--sub);}
+  .fc-card .fc-extra{font-size:10.5px;color:var(--sub);}
+
+  /* ====== 最近访问日志 ====== */
+  .access{margin-bottom:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden;}
+  .a-head{display:flex;align-items:center;gap:9px;padding:13px 15px;cursor:pointer;user-select:none;}
+  .a-head .a-icon{font-size:17px;}
+  .a-head .a-title{font-family:var(--font-hand);font-size:15px;font-weight:600;}
+  .a-head .a-count{color:var(--sub);font-size:12px;margin-left:2px;}
+  .a-head .arrow{margin-left:auto;color:var(--sub);transition:transform .2s;}
+  .access.open .a-head .arrow{transform:rotate(-90deg);}
+  .a-body{display:none;border-top:1px solid var(--line);padding:10px 12px;max-height:320px;overflow-y:auto;}
+  .access.open .a-body{display:block;}
+  .a-row{display:grid;grid-template-columns:128px 120px 56px 1fr 52px 64px;gap:8px;align-items:center;
+    font-size:12px;padding:6px 4px;border-bottom:1px dashed var(--line);}
+  .a-row:last-child{border-bottom:none;}
+  .al-time{color:var(--sub);font-variant-numeric:tabular-nums;}
+  .al-ip{color:var(--txt);word-break:break-all;}
+  .al-method{color:var(--sub);}
+  .al-path{color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .al-code{font-weight:700;text-align:center;border-radius:6px;padding:1px 6px;}
+  .al-code.ok{color:var(--acc);}
+  .al-code.warn{color:#e8c53a;}
+  .al-code.bad{color:#e0453a;}
+  .al-ms{color:var(--sub);text-align:right;font-variant-numeric:tabular-nums;}
+  .a-empty{color:var(--sub);font-size:12px;padding:10px 4px;}
+
+  /* ====== Jamendo 独立音乐 ====== */
+  .music{margin-bottom:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden;}
+  .m-head{display:flex;align-items:center;gap:9px;padding:13px 15px;cursor:pointer;user-select:none;}
+  .m-head .m-icon{font-size:17px;}
+  .m-head .m-title{font-family:var(--font-hand);font-size:15px;font-weight:600;}
+  .m-head .m-count{color:var(--sub);font-size:12px;margin-left:2px;}
+  .m-head .arrow{margin-left:auto;color:var(--sub);transition:transform .2s;}
+  .music.open .m-head .arrow{transform:rotate(-90deg);}
+  .m-body{display:none;border-top:1px solid var(--line);padding:10px 12px;}
+  .music.open .m-body{display:block;}
+  .m-list{display:flex;flex-direction:column;gap:8px;}
+  .m-row{display:flex;align-items:center;gap:11px;padding:9px 8px;border-bottom:1px dashed var(--line);}
+  .m-row:last-child{border-bottom:none;}
+  .m-cover{flex:none;width:44px;height:44px;border-radius:10px;background:var(--acc-dim);
+    display:flex;align-items:center;justify-content:center;font-size:20px;overflow:hidden;}
+  .m-cover img{width:100%;height:100%;object-fit:cover;}
+  .m-info{min-width:0;flex:1;}
+  .m-name{font-family:var(--font-hand);font-size:14.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .m-artist{font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .m-license{font-size:10.5px;color:var(--sub);}
+  .m-license:hover{color:var(--acc);}
+  .m-actions{flex:none;display:flex;align-items:center;gap:8px;}
+  .m-btn{background:var(--acc-dim);color:var(--acc);border:1px solid var(--line);border-radius:9px;
+    padding:6px 11px;font-size:13px;cursor:pointer;}
+  .m-btn:hover{border-color:var(--acc);}
+  .m-empty{color:var(--sub);font-size:12px;padding:10px 4px;}
+  .m-src{margin-top:8px;color:var(--sub);font-size:11px;}
+  .about-body{display:flex;flex-direction:column;gap:9px;font-size:13px;color:var(--sub);line-height:1.7;}
+  .about-body p{margin:0;}
+  .about-body b{color:var(--txt);}
+
+  @media (max-width:640px){
+    .a-row{grid-template-columns:110px 1fr 52px;}
+    .al-method,.al-path,.al-ms{display:none;}
+  }
+
+  @media (max-width:520px){
+    .group-body{grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:12px;}
+    a.card{padding:14px;gap:11px;}
+    a.card .c-icon{width:40px;height:40px;font-size:21px;}
+    a.card .c-name{font-size:15.5px;}
+    a.card .c-desc{font-size:12.5px;}
+    .clock{display:none;}
+    .weather .w-loc{display:none;}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="top-row">
+      <h1 class="logo">🛰️ 凌霄中<span>枢</span></h1>
+      <a class="admin-link" href="/admin/maintain" title="维护后台">⚙️ 后台</a>
+      <div class="search"><input id="q" type="search" placeholder="搜索链接…" autocomplete="off"></div>
+      <div class="weather" id="weather"><span class="w-loc">天气加载中…</span></div>
+      <a class="src-link" href="https://nmc.cn/publish/forecast/ANM/saihan1.html" target="_blank" rel="noopener noreferrer" title="中央气象台 · 呼和浩特赛罕区官方预报页">中央气象台</a>
+      <div class="clock"><b id="time">--:--:--</b><br><span id="date">----年--月--日</span></div>
+    </div>
+  </header>
+
+  <div id="announce" class="announce"></div>
+
+  <div id="alerts" class="alerts"></div>
+
+  <div id="nowgrid" class="now-grid"></div>
+
+  <div id="indices" class="idx-grid"></div>
+
+  <div id="air" class="air"></div>
+
+  <div class="wx-links">
+    <a class="wx-link" href="https://weather.cma.cn/web/channel-92.html" target="_blank" rel="noopener noreferrer">📡 全国雷达拼图</a>
+    <a class="wx-link" href="https://www.nmc.cn/publish/satellite/mainland_China_region.html" target="_blank" rel="noopener noreferrer">🛰️ 卫星云图</a>
+  </div>
+
+  <div id="hourly" class="hourly"></div>
+
+  <div id="forecast" class="forecast"></div>
+
+  <main id="boards"></main>
+
+  <div class="empty" id="empty">没有匹配的链接</div>
+
+  <section id="music" class="music open">
+    <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="m-icon">🎵</span>
+      <span class="m-title">独立音乐 · Jamendo</span>
+      <span class="m-count" id="music-count"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="m-body">
+      <div class="m-list" id="music-list"></div>
+      <div class="m-src">曲目来自 Jamendo 独立音乐人 CC 授权，播放/下载须遵守对应授权协议；本站不存储音频文件。</div>
+    </div>
+  </section>
+
+  <section id="about" class="access">
+    <div class="a-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="a-icon">ℹ️</span>
+      <span class="a-title">关于本站</span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="a-body">
+      <div class="about-body">
+        <p>「凌霄中枢」是个人自用的静态导航与聚合面板，汇总无线电 / SDR、服务器运维、安全漏洞等常用入口，并接入本地天气与独立音乐展示。</p>
+        <p>音乐曲目来自 Jamendo 独立音乐人，按 Creative Commons 授权在线播放 / 下载；本站不存储音频文件，音频流由 Jamendo 提供。使用请遵守对应授权协议（NC 不可商用，ND 不可改编）。</p>
+        <p>技术栈：Python 标准库零依赖后端 + 原生静态页面，经 EdgeOne 边缘加速。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="access" class="access">
+    <div class="a-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="a-icon">📋</span>
+      <span class="a-title">最近访问</span>
+      <span class="a-count" id="access-count"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="a-body"><div id="access-log"></div></div>
+  </section>
+
+  <footer class="foot">
+    链接分组在「🛠️ 维护后台 · 链接管理」中维护；天气数据由本机后端代理获取。
+    <div class="beian">
+      <a href="/admin/maintain">🛠️ 维护后台</a>
+      <span style="margin:0 8px;color:var(--line)">·</span>
+      <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">桂ICP备2025060626号-1</a>
+    </div>
+  </footer>
+</div>
+
+<script>
+// ====== 内置兜底链接（后台「链接管理」保存后，以前端拉取的 /api/site 为准）======
+const FALLBACK_SECTIONS = [
+  {
+    icon: "📡", title: "无线电 / SDR",
+    links: [
+      { icon: "📡", name: "just Jakob WebSDR", url: "https://sdr2.justjakob.de/", desc: "德国公开短波接收" },
+      { icon: "📻", name: "k1ra.us UberSDR", url: "http://kiwisdr.k1ra.us:8073/", desc: "在线 Web SDR 接收站（水波图）" },
+      { icon: "📻", name: "BH4DTS OpenWebRX", url: "http://sdr.bh4dts.site:8073/", desc: "OpenWebRX 在线接收站（水波图）" },
+      { icon: "🛰️", name: "NOAA 气象卫星", url: "https://www.nesdis.noaa.gov/", desc: "极轨卫星云图接收参考" },
+    ],
+  },
+  {
+    icon: "📡", title: "SDR 软件 / 官网",
+    links: [
+      { icon: "🗺️", name: "ReceiverBook 目录", url: "https://www.receiverbook.de/", desc: "全球在线 SDR 接收站目录（可筛 OpenWebRX）" },
+    ],
+  },
+  {
+    icon: "🖥️", title: "服务器 / 运维",
+    links: [
+      { icon: "🐍", name: "本机导航", url: "https://example.com/", desc: "自建服务（示例）" },
+      { icon: "🐳", name: "Docker 文档", url: "https://docs.docker.com/", desc: "容器命令速查" },
+      { icon: "📓", name: "Debian 手册", url: "https://www.debian.org/doc/", desc: "系统与包管理" },
+    ],
+  },
+  {
+    icon: "🛡️", title: "安全 / 漏洞",
+    links: [
+      { icon: "🛡️", name: "NVD 漏洞库", url: "https://nvd.nist.gov/", desc: "NIST 通用 CVE 检索与评分" },
+      { icon: "📋", name: "CVE 官方目录", url: "https://www.cve.org/", desc: "全球 CVE 编号与详情" },
+      { icon: "🇨🇳", name: "CNNVD 国家漏洞库", url: "https://www.cnnvd.org.cn/", desc: "国内漏洞标准库" },
+      { icon: "🚨", name: "CISA 被利用目录", url: "https://www.cisa.gov/known-exploited-vulnerabilities-catalog", desc: "正在野利用的高危漏洞" },
+      { icon: "🐧", name: "Ubuntu 安全公告", url: "https://ubuntu.com/security/notices", desc: "Debian/Ubuntu 包补丁" },
+      { icon: "🎩", name: "Red Hat CVE 公告", url: "https://access.redhat.com/security/security-updates/cve", desc: "RHEL 内核与组件漏洞" },
+      { icon: "💥", name: "Exploit-DB 利用库", url: "https://www.exploit-db.com/", desc: "公开漏洞利用样本参考" },
+      { icon: "🗃️", name: "OSV 开源漏洞库", url: "https://osv.dev/", desc: "按软件包查依赖漏洞" },
+    ],
+  },
+  {
+    icon: "🧰", title: "常用工具",
+    links: [
+      { icon: "🐙", name: "GitHub", url: "https://github.com/", desc: "代码与仓库" },
+      { icon: "🔍", name: "Bing 搜索", url: "https://www.bing.com/", desc: "网页检索" },
+      { icon: "🌐", name: "网页翻译", url: "https://translate.google.com/", desc: "外文页面翻译" },
+      { icon: "🧮", name: "MD5/校验", url: "https://md5.gromweb.com/", desc: "文件哈希核对" },
+    ],
+  },
+];
+// ====== 配置结束 ======
+
+let SECTIONS = JSON.parse(JSON.stringify(FALLBACK_SECTIONS));
+let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,access:true},groups:[]};
+
+// ====== 主题配色库（200+ 浅/深色系，按色相生成；粉色细分多款）======
+const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
+const PINK_NAMES=[[305,"粉紫"],[320,"梅粉"],[335,"玫粉"],[345,"樱花粉"],[355,"蜜桃粉"],[361,"草莓粉"]];
+function hueName(h){for(const e of HUE_NAMES){if(h<e[0])return e[1];}return "绯红";}
+function pinkName(h){for(const e of PINK_NAMES){if(h<e[0])return e[1];}return "草莓粉";}
+const THEMES={};
+function mkTheme(h,name,dark,s,l){
+  if(!dark){
+    return {name:name,dark:false,vars:{
+      "--bg":`hsl(${h},${s}%,${l}%)`,"--panel":"#ffffff","--panel2":`hsl(${h},${Math.max(s-10,20)}%,${Math.max(l-3,80)}%)`,"--line":`hsl(${h},${Math.max(s-25,20)}%,${Math.max(l-8,78)}%)`,
+      "--txt":`hsl(${h},30%,24%)`,"--sub":`hsl(${h},18%,48%)`,"--acc":`hsl(${h},72%,46%)`,"--acc-dim":`hsla(${h},72%,46%,.14)`,
+      "--bg-grad":`linear-gradient(160deg, hsl(${h},${s}%,${l}%) 0%, hsl(${h},72%,88%) 48%, hsl(${h},70%,93%) 100%)`
+    }};
+  }
+  return {name:name,dark:true,vars:{
+    "--bg":`hsl(${h},32%,11%)`,"--panel":`hsl(${h},22%,18%)`,"--panel2":`hsl(${h},23%,23%)`,"--line":`hsl(${h},20%,29%)`,
+    "--txt":`hsl(${h},22%,92%)`,"--sub":`hsl(${h},16%,66%)`,"--acc":`hsl(${h},72%,66%)`,"--acc-dim":`hsla(${h},72%,66%,.18)`,
+    "--bg-grad":`linear-gradient(160deg, hsl(${h},32%,11%) 0%, hsl(${h},26%,17%) 48%, hsl(${h},24%,20%) 100%)`
+  }};
+}
+(function(){
+  for(let h=0;h<360;h+=3){
+    THEMES[h+"-l"]=mkTheme(h,hueName(h)+"·浅色",false,70,96);
+    THEMES[h+"-d"]=mkTheme(h,hueName(h)+"·深色",true);
+  }
+  // 粉色带加密细分（295–355，步长 1）
+  for(let h=295;h<=355;h++){
+    THEMES[h+"-l"]=mkTheme(h,pinkName(h)+"·浅色",false,70,96);
+    THEMES[h+"-d"]=mkTheme(h,pinkName(h)+"·深色",true);
+  }
+  // 具名粉色预设（浅/深）
+  const PINK_PRESETS=[
+    ["pk-sakura","樱花粉",340,80,93],
+    ["pk-peach","蜜桃粉",350,78,92],
+    ["pk-rose","玫瑰粉",335,70,90],
+    ["pk-barbie","芭比粉",322,78,88],
+    ["pk-bean","豆沙粉",355,42,86],
+    ["pk-lotus","藕粉",340,32,88],
+    ["pk-straw","草莓粉",345,82,90],
+    ["pk-cream","奶油粉",330,50,94],
+    ["pk-smoke","烟粉",350,28,87],
+    ["pk-coral","珊瑚粉",12,72,90]
+  ];
+  for(const [id,nm,h,s,l] of PINK_PRESETS){
+    THEMES[id+"-l"]=mkTheme(h,nm+"·浅色",false,s,l);
+    THEMES[id+"-d"]=mkTheme(h,nm+"·深色",true);
+  }
+  THEMES.pink=THEMES["330-l"]; THEMES.dark=THEMES["222-d"]; THEMES.red=THEMES["0-l"];
+})();
+function resolveTheme(id){return THEMES[id]||THEMES.pink;}
+function applyTheme(id){
+  const t=resolveTheme(id), b=document.body;
+  b.classList.remove("theme-dark","festival-red");
+  for(const k in t.vars) b.style.setProperty(k,t.vars[k]);
+  if(t.dark) b.classList.add("theme-dark");
+  const tc=document.querySelector('meta[name="theme-color"]');
+  if(tc) tc.setAttribute("content", t.vars["--bg"]);
+}
+
+const boards = document.getElementById("boards");
+const emptyBox = document.getElementById("empty");
+const q = document.getElementById("q");
+const collapsed = new Set(JSON.parse(localStorage.getItem("dashy-collapsed") || "[]"));
+
+function hostOf(url){ try { return new URL(url).hostname; } catch(e){ return url; } }
+
+function render(filter){
+  const kw = (filter || "").trim().toLowerCase();
+  let total = 0;
+  boards.innerHTML = "";
+
+  SECTIONS.forEach(sec => {
+    const links = sec.links.filter(l => {
+      if(!kw) return true;
+      return [l.name, l.desc, l.url, hostOf(l.url)].join(" ").toLowerCase().includes(kw);
+    }).slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+    if(!links.length) return;
+
+    const el = document.createElement("section");
+    el.className = "group" + (collapsed.has(sec.title) ? " collapsed" : "");
+
+    const head = document.createElement("div");
+    head.className = "group-head";
+    head.innerHTML =
+      '<span class="g-icon">'+sec.icon+'</span>' +
+      '<span class="g-title">'+sec.title+'</span>' +
+      '<span class="g-count">'+links.length+'</span>' +
+      '<span class="arrow">▼</span>';
+    head.addEventListener("click", () => {
+      if(collapsed.has(sec.title)){ collapsed.delete(sec.title); }
+      else { collapsed.add(sec.title); }
+      localStorage.setItem("dashy-collapsed", JSON.stringify([...collapsed]));
+      el.classList.toggle("collapsed");
+    });
+
+    const body = document.createElement("div");
+    body.className = "group-body";
+    links.forEach(l => {
+      const a = document.createElement("a");
+      a.className = "card";
+      a.href = l.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.innerHTML =
+        '<span class="c-icon">'+(l.icon || "🔗")+'</span>' +
+        '<span class="c-text">' +
+          '<span class="c-name">'+(l.pinned?'📌 ':'')+l.name+'</span>' +
+          '<span class="c-desc">'+(l.desc || hostOf(l.url))+'</span>' +
+        '</span>';
+      body.appendChild(a);
+    });
+
+    el.appendChild(head);
+    el.appendChild(body);
+    boards.appendChild(el);
+    total += links.length;
+  });
+
+  emptyBox.style.display = total ? "none" : "block";
+}
+
+// ====== 后台站点配置（标题 / 公告 / 皮肤 / 模块 / 链接）======
+function applySite(conf){
+  SITE_CONF = conf || SITE_CONF;
+  const ann = document.getElementById("announce");
+  if(ann) ann.textContent = conf.announcement || "";
+  if(conf.title){
+    const logo = document.querySelector(".logo");
+    if(logo) logo.innerHTML = "🛰️ " + esc(conf.title);
+  }
+  let t=conf.theme;
+  if((!t||t==="pink") && inFestival(new Date())) t="red";
+  applyTheme(t);
+  const mods = conf.modules || {};
+  const w = document.getElementById("weather"); if(w) w.style.display = mods.weather === false ? "none" : "";
+  const m = document.getElementById("music"); if(m) m.style.display = mods.music === false ? "none" : "";
+  const a = document.getElementById("access"); if(a) a.style.display = mods.access === false ? "none" : "";
+  if(Array.isArray(conf.groups) && conf.groups.length){
+    SECTIONS = conf.groups.map(g => ({
+      icon: g.icon || "📁", title: g.title || "",
+      links: (g.links || []).map(l => ({icon: l.icon || "🔗", name: l.name || "", url: l.url || "", desc: l.desc || "", pinned: !!l.pinned, hidden: !!l.hidden}))
+    }));
+  }
+}
+function _siteFingerprint(s){
+  const groups=(s.groups||[]).map(g=>({t:g.title,l:(g.links||[]).map(x=>[x.name,x.url,!!x.hidden,!!x.pinned])}));
+  return JSON.stringify({theme:s.theme,title:s.title,subtitle:s.subtitle,announcement:s.announcement,footer:s.footer,modules:s.modules,groups});
+}
+let _lastSiteFp="";
+async function loadSite(){
+  try{
+    const r = await fetch("/api/site"); if(!r.ok) return;
+    const d = await r.json();
+    if(!(d.ok && d.site)) return;
+    const fp=_siteFingerprint(d.site);
+    if(fp===_lastSiteFp) return;  // 配置未变，不重建、不打断当前浏览
+    _lastSiteFp=fp;
+    applySite(d.site); render(q.value);
+  }catch(e){}
+}
+const SITE_INTERVAL = 10 * 1000;  // 轮询兜底：SSE 不可用时每 10 秒同步一次
+
+// 时钟
+function tick(){
+  const d = new Date();
+  const p = n => String(n).padStart(2,"0");
+  document.getElementById("time").textContent = p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds());
+  const week = ["日","一","二","三","四","五","六"][d.getDay()];
+  document.getElementById("date").textContent =
+    d.getFullYear()+"年"+p(d.getMonth()+1)+"月"+p(d.getDate())+"日 周"+week;
+}
+tick(); setInterval(tick, 1000);
+
+// ====== 天气：固定兜底城市名；GPS 定位成功后按当前位置查询 ======
+const GEO = { name: "呼和浩特" };
+let myPos = null;  // {lon,lat} 浏览器 GPS 坐标；null 时用后端固定坐标
+try {
+  const saved = JSON.parse(localStorage.getItem("dashy-pos") || "null");
+  if (saved && saved.lon != null && saved.lat != null) myPos = saved;
+} catch(e){}
+
+// 和风天气图标编码 → emoji（编码优先，中文文字兜底）
+const QW_THUNDER = ["302","303","304"];
+const QW_SNOW = ["400","401","402","403","404","405","406","407","408","409","410","499"];
+const QW_RAIN = ["300","301","305","306","307","308","309","313","314","315","316","317","318","399"];
+const QW_FOG = ["500","501","502"];
+const QW_DUST = ["503","504","507","508"];
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));}
+function fmtTime(iso){if(!iso)return "";return iso.slice(5,16).replace("T"," ");}
+const ALERT_COLOR_LABEL={red:"红色",orange:"橙色",yellow:"黄色",blue:"蓝色",green:"绿色",gray:"灰色"};
+const ALERT_RANK={red:0,orange:1,yellow:2,blue:3,green:4,gray:5};
+const ALERT_ICON={red:"🚨",orange:"⚠️",yellow:"🌤️",blue:"🌧️",green:"🌿",gray:"ℹ️"};
+const ALERT_BG={red:"#e0453a",orange:"#f08a24",yellow:"#e8c53a",blue:"#2e7de0",green:"#3ddc84",gray:"#8b95a7"};
+function alertColorClass(c){return "al-"+(c&&ALERT_COLOR_LABEL[c]?c:"gray");}
+function alertRank(c){return ALERT_RANK[c]!=null?ALERT_RANK[c]:5;}
+function alertActive(a){
+  const now=Date.now();
+  const exp=a.expireTime?new Date(a.expireTime).getTime():NaN;
+  if(!isNaN(exp)&&now>=exp) return false;
+  const iss=a.issuedTime?new Date(a.issuedTime).getTime():NaN;
+  if(!isNaN(iss)&&now<iss) return false;
+  return true;
+}
+function renderAlerts(list){
+  const box=document.getElementById("alerts");
+  if(!box) return;
+  const head=document.getElementById("weather");
+  const oldTag=head&&head.querySelector(".w-alert-tag");
+  if(oldTag) oldTag.remove();
+  let arr=(list||[]).filter(alertActive);
+  if(!arr.length){
+    box.innerHTML='<div class="alerts-none">✅ 当前暂无生效中的气象预警</div>';
+    return;
+  }
+  arr=arr.slice().sort(function(a,b){return alertRank(a.color)-alertRank(b.color);});
+  const top=arr[0].color||"gray";
+  const items=arr.map(function(a,i){
+    const cls=alertColorClass(a.color);
+    const icon=ALERT_ICON[a.color]||"ℹ️";
+    const label=(a.type||"预警")+" · "+(ALERT_COLOR_LABEL[a.color]||"预警");
+    const meta=[a.sender, a.issuedTime?("发布 "+fmtTime(a.issuedTime)):"", a.expireTime?("失效 "+fmtTime(a.expireTime)):""].filter(Boolean).join(" · ");
+    let body=a.description||"";
+    if(a.instruction) body+="\n防范指南："+a.instruction;
+    return '<div class="alert '+cls+'" data-i="'+i+'">'+
+      '<div class="a-top" onclick="this.parentNode.classList.toggle(\'open\')">'+
+        '<span class="a-icon">'+icon+'</span>'+
+        '<span class="a-badge">'+esc(label)+'</span>'+
+        '<span class="a-title">'+esc(a.headline||a.type||"预警")+'</span>'+
+      '</div>'+
+      '<div class="a-meta">'+esc(meta)+'</div>'+
+      '<div class="a-body">'+esc(body)+'</div>'+
+    '</div>';
+  }).join("");
+  box.innerHTML=items+'<div class="alerts-src">预警由和风天气转自官方气象主管部门发布，信息可能存在延迟，以官方发布为准。</div>';
+  if(head){
+    const tag=document.createElement("span");
+    tag.className="w-alert-tag";
+    tag.style.background=ALERT_BG[top]||ALERT_BG.gray;
+    tag.style.color=(top==="yellow"||top==="green")?"#101418":"#fff";
+    tag.textContent="⚠️ "+arr.length+" 条预警";
+    head.appendChild(tag);
+  }
+}
+function dayLabel(dateStr){
+  if(!dateStr) return "";
+  const today=new Date(); today.setHours(0,0,0,0);
+  const d=new Date(dateStr+"T00:00:00");
+  const diff=Math.round((d-today)/86400000);
+  const week=["周日","周一","周二","周三","周四","周五","周六"][d.getDay()];
+  if(diff===0) return "今天";
+  if(diff===1) return "明天";
+  if(diff===2) return "后天";
+  return week;
+}
+function renderForecast(list){
+  const box=document.getElementById("forecast");
+  if(!box) return;
+  if(!list||!list.length){box.innerHTML="";return;}
+  const items=list.map(function(d){
+    const dayIcon=emojiOf(d.iconDay,d.textDay||"");
+    const hi=d.tempMax==null||d.tempMax===""?"--":Math.round(Number(d.tempMax))+"°";
+    const lo=d.tempMin==null||d.tempMin===""?"--":Math.round(Number(d.tempMin))+"°";
+    const sun=(d.sunrise&&d.sunset)?("🌅"+d.sunrise+"–"+d.sunset):"";
+    const uv=(d.uvIndex==null||d.uvIndex==="")?"":"UV "+d.uvIndex;
+    const extra=[sun,uv].filter(Boolean).join(" · ");
+    return '<div class="fc-card">'+
+      '<div class="fc-date">'+esc(dayLabel(d.date))+'</div>'+
+      '<div class="fc-main"><span class="fc-icon">'+dayIcon+'</span>'+
+      '<span class="fc-cond">'+esc(d.textDay||"")+'</span></div>'+
+      '<div class="fc-night">夜间 '+esc(d.textNight||"")+'</div>'+
+      '<div class="fc-temp">'+hi+' <span class="lo">/ '+lo+'</span></div>'+
+      '<div class="fc-wind">'+esc(d.windDir||"")+' '+(d.windScale||"")+'级</div>'+
+      (extra?'<div class="fc-extra">'+esc(extra)+'</div>':'')+
+    '</div>';
+  }).join("");
+  box.innerHTML=items;
+}
+function wv(x){return (x==null||x==="")?"--":x;}
+function renderNow(j){
+  const box=document.getElementById("nowgrid"); if(!box) return;
+  const cells=[
+    ["体感", wv(j.feelsLike)+"°"],
+    ["湿度", wv(j.humidity)+"%"],
+    ["风速", wv(j.windSpeed)+" <small>km/h</small>"],
+    ["气压", wv(j.pressure)+" <small>hPa</small>"],
+    ["能见度", wv(j.vis)+" <small>km</small>"],
+    ["云量", wv(j.cloud)+"%"],
+    ["露点", wv(j.dew)+"°"],
+    ["降水", wv(j.precip)+" <small>mm</small>"]
+  ];
+  box.innerHTML=cells.map(function(c){
+    return '<div class="nw-cell"><div class="nw-label">'+c[0]+'</div><div class="nw-val">'+c[1]+'</div></div>';
+  }).join("");
+}
+function renderAir(air){
+  const box=document.getElementById("air"); if(!box) return;
+  if(!air||(air.pm25==null&&air.pm10==null)){box.innerHTML="";box.classList.remove("show");return;}
+  const pm25=air.pm25==null?"--":Math.round(Number(air.pm25));
+  const pm10=air.pm10==null?"--":Math.round(Number(air.pm10));
+  const color=air.color||"#8b95a7", cat=air.category||"暂无";
+  box.innerHTML=
+    '<div class="air-card"><div class="a-label">PM2.5 空气质量</div>'+
+    '<div class="a-main"><span class="a-val">'+esc(String(pm25))+'</span><span class="a-unit">μg/m³</span>'+
+    '<span class="a-cat" style="background:'+color+'">'+esc(cat)+'</span></div>'+
+    '<div class="a-sub">PM10 '+esc(String(pm10))+' μg/m³</div></div>';
+  box.classList.add("show");
+}
+const IDX_ICON={"1":"🏃","2":"🚗","3":"👔","5":"🧴","8":"😊","9":"🤧"};
+function renderIndices(list){
+  const box=document.getElementById("indices"); if(!box) return;
+  if(!list||!list.length){box.innerHTML="";return;}
+  box.innerHTML=list.map(x=>{
+    const icon=IDX_ICON[x.type]||"🌤️";
+    const name=esc(x.name||""); const cat=esc(x.category||""); const text=esc(x.text||"");
+    return '<div class="idx-card"><div class="idx-top"><span class="idx-icon">'+icon+'</span>'+
+      '<span class="idx-name">'+name+'</span><span class="idx-cat">'+cat+'</span></div>'+
+      '<div class="idx-text">'+text+'</div></div>';
+  }).join("");
+}
+function renderHourly(list){
+  const box=document.getElementById("hourly"); if(!box) return;
+  if(!list||!list.length){box.innerHTML="";box.classList.remove("show");return;}
+  const n=list.length;
+  const temps=list.map(h=>Number(h.temp)).filter(v=>!isNaN(v));
+  if(!temps.length){box.innerHTML="";box.classList.remove("show");return;}
+  const tmin=Math.min.apply(null,temps), tmax=Math.max.apply(null,temps);
+  const W=640,H=120,padL=26,padR=26,padT=22,padB=26;
+  const x=i=>padL+(W-padL-padR)*(n<=1?0:i/(n-1));
+  const y=t=>{const span=(tmax-tmin)||1;return padT+(H-padT-padB)*(1-(t-tmin)/span);};
+  const pts=list.map((h,i)=>[x(i),y(Number(h.temp))]);
+  const line=pts.map((p,i)=>(i?"L":"M")+p[0].toFixed(1)+" "+p[1].toFixed(1)).join(" ");
+  let dots="",labels="",times="";
+  list.forEach((h,i)=>{
+    const t=Number(h.temp); if(isNaN(t)) return;
+    dots+='<circle cx="'+pts[i][0].toFixed(1)+'" cy="'+pts[i][1].toFixed(1)+'" r="3" fill="var(--acc)"/>';
+    if(i%2===0) labels+='<text x="'+pts[i][0].toFixed(1)+'" y="'+(pts[i][1]-8).toFixed(1)+'" font-size="10" fill="var(--txt)" text-anchor="middle">'+Math.round(t)+'°</text>';
+    const pop=Number(h.pop);
+    if(!isNaN(pop)&&pop>0) labels+='<text x="'+pts[i][0].toFixed(1)+'" y="'+(pts[i][1]+15).toFixed(1)+'" font-size="8" fill="var(--acc)" text-anchor="middle">💧'+Math.round(pop)+'%</text>';
+    if(i%3===0){const hm=esc((h.fxTime||"").slice(11,16));times+='<text x="'+pts[i][0].toFixed(1)+'" y="'+(H-8)+'" font-size="9" fill="var(--sub)" text-anchor="middle">'+hm+'</text>';}
+  });
+  box.innerHTML='<div class="hl-title">24 小时温度趋势</div><svg viewBox="0 0 '+W+' '+H+'" width="100%">'+
+    '<path d="'+line+'" fill="none" stroke="var(--acc)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>'+
+    dots+labels+times+'</svg>';
+  box.classList.add("show");
+}
+function emojiOf(icon, text){
+  const c = String(icon == null ? "" : icon);
+  if(QW_THUNDER.includes(c)) return "⛈️";
+  if(QW_SNOW.includes(c)) return "🌨️";
+  if(QW_RAIN.includes(c)) return "🌧️";
+  if(QW_FOG.includes(c)) return "🌫️";
+  if(QW_DUST.includes(c)) return "🌪️";
+  if(c === "104") return "☁️";
+  if(["101","102","103"].includes(c)) return "⛅";
+  if(c === "100") return "☀️";
+  if(c === "150") return "🌙";
+  const t = text || "";
+  if(/雷/.test(t)) return "⛈️";
+  if(/雪/.test(t)) return "🌨️";
+  if(/雨/.test(t)) return "🌧️";
+  if(/雾|霾/.test(t)) return "🌫️";
+  if(/阴/.test(t)) return "☁️";
+  if(/云/.test(t)) return "⛅";
+  if(/晴/.test(t)) return "☀️";
+  return "🌡️";
+}
+function weatherQuery(){
+  if (!myPos) return "";
+  return "?lon=" + myPos.lon + "&lat=" + myPos.lat;
+}
+async function loadWeather(){
+  const el = document.getElementById("weather");
+  try{
+    const r = await fetch("/api/weather" + weatherQuery());
+    if(!r.ok) throw new Error("http " + r.status);
+    const j = await r.json();
+    if(!j.ok) throw new Error("upstream");
+    const icon = emojiOf(j.icon, j.text || "");
+    const label = myPos ? "当前位置" : GEO.name;
+    const posTag = myPos ? "📍 GPS" : "📍 固定";
+    const cond = j.text || "";
+    el.innerHTML = '<span class="w-icon">' + icon + "</span>" +
+      "<span>" + Math.round(Number(j.temp)) + "°C</span>" +
+      '<span class="w-loc">' + cond + " · " + label + " · 湿" + j.humidity +
+      "% · " + (j.windDir || "") + (j.windScale || "") + "级</span>" +
+      '<span class="w-pos">' + posTag + "</span>";
+    el.dataset.ok = "1";
+    renderAlerts(j.alerts);
+    renderNow(j);
+    renderIndices(j.indices);
+    renderAir(j.air);
+    renderHourly(j.hourly);
+    renderForecast(j.daily);
+  }catch(e){
+    if(el.dataset.ok !== "1") el.innerHTML = '<span class="w-loc">天气暂不可用</span>';
+  }
+}
+// 浏览器 GPS 定位；拒绝/失败则保留后端固定坐标兜底，不打断天气显示
+function locate(){
+  if (!navigator.geolocation) return;
+  navigator.geolocation.getCurrentPosition(
+    p => {
+      myPos = {
+        lon: Number(p.coords.longitude.toFixed(2)),
+        lat: Number(p.coords.latitude.toFixed(2))
+      };
+      localStorage.setItem("dashy-pos", JSON.stringify(myPos));
+      loadWeather();
+    },
+    () => { /* 拒绝或不可用：沿用固定坐标 */ },
+    { timeout: 6000, maximumAge: 300000, enableHighAccuracy: false }
+  );
+}
+// 天气刷新间隔（毫秒）。免费额度内建议 60000；改小会更快消耗和风月额度
+const WEATHER_INTERVAL = 60 * 1000;
+const LOCATE_INTERVAL = 5 * 60 * 1000;  // 每 5 分钟重新取一次位置，跟随移动
+loadWeather();
+locate();
+setInterval(loadWeather, WEATHER_INTERVAL);
+setInterval(locate, LOCATE_INTERVAL);
+
+// ====== 最近访问日志（随轮询追加）======
+const ACCESS_INTERVAL = 30 * 1000;
+function codeClass(c){ c=Number(c); return c>=500?"bad":c>=400?"warn":"ok"; }
+function entryRow(a){
+  return '<div class="a-row" title="UA: '+esc(a.ua||"")+'">'+
+    '<span class="al-time">'+esc(a.time)+'</span>'+
+    '<span class="al-ip">'+esc(a.ip)+'</span>'+
+    '<span class="al-method">'+esc(a.method)+'</span>'+
+    '<span class="al-path">'+esc(a.path)+'</span>'+
+    '<span class="al-code '+codeClass(a.code)+'">'+esc(a.code)+'</span>'+
+    '<span class="al-ms">'+esc(a.ms)+'ms</span>'+
+  '</div>';
+}
+async function loadAccessLog(){
+  try{
+    const r=await fetch("/api/access-log?lines=50");
+    if(!r.ok) return;
+    const j=await r.json();
+    if(!j.ok) return;
+    const box=document.getElementById("access-log");
+    const cnt=document.getElementById("access-count");
+    if(cnt) cnt.textContent="共 "+j.total+" 条 · 最近 "+j.entries.length;
+    box.innerHTML=j.entries.length?j.entries.map(entryRow).join(""):'<div class="a-empty">暂无访问记录</div>';
+  }catch(e){}
+}
+loadAccessLog();
+setInterval(loadAccessLog, ACCESS_INTERVAL);
+
+// ====== Jamendo 独立音乐（后端代理 + 缓存；未配置 client_id 时显示占位）======
+const MUSIC_INTERVAL = 10 * 60 * 1000;
+const audioPlayer = new Audio();
+let currentBtn = null;
+
+function fmtDur(s){
+  s = Number(s || 0);
+  if(!s) return "";
+  return Math.floor(s/60) + ":" + String(s % 60).padStart(2, "0");
+}
+function renderMusic(j){
+  const box = document.getElementById("music-list");
+  const cnt = document.getElementById("music-count");
+  if(!box) return;
+  if(!j || !j.ok){
+    box.innerHTML = '<div class="m-empty">' + esc(
+      j && j.reason === "no-client-id"
+        ? "音乐接口待配置：后端填入 Jamendo client_id 后即可显示曲目。"
+        : "音乐暂不可用") + '</div>';
+    if(cnt) cnt.textContent = "";
+    return;
+  }
+  const tracks = j.tracks || [];
+  if(cnt) cnt.textContent = "共 " + tracks.length + " 首";
+  if(!tracks.length){ box.innerHTML = '<div class="m-empty">暂无曲目</div>'; return; }
+  box.innerHTML = tracks.map(function(t){
+    const cover = t.cover ? '<img src="'+esc(t.cover)+'" alt="">' : "🎵";
+    const lic = t.license
+      ? '<a class="m-license" href="'+esc(t.license)+'" target="_blank" rel="noopener noreferrer">CC 授权</a>'
+      : '<span class="m-license">授权见详情页</span>';
+    const dl = (t.downloadAllowed && t.download)
+      ? '<a class="m-btn" href="'+esc(t.download)+'" target="_blank" rel="noopener noreferrer" title="下载 MP3">⬇</a>' : "";
+    return '<div class="m-row">' +
+      '<div class="m-cover">'+cover+'</div>' +
+      '<div class="m-info">' +
+        '<div class="m-name">'+esc(t.name || "未命名")+'</div>' +
+        '<div class="m-artist">'+esc(t.artist || "佚名")+(t.duration ? " · "+fmtDur(t.duration) : "")+'</div>' +
+        lic +
+      '</div>' +
+      '<div class="m-actions">' +
+        '<button class="m-btn" data-audio="'+esc(t.audio || "")+'">▶</button>' + dl +
+      '</div>' +
+    '</div>';
+  }).join("");
+
+  box.querySelectorAll(".m-btn[data-audio]").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      const src = btn.dataset.audio;
+      if(!src) return;
+      if(currentBtn === btn && !audioPlayer.paused){
+        audioPlayer.pause(); btn.textContent = "▶"; return;
+      }
+      if(currentBtn) currentBtn.textContent = "▶";
+      audioPlayer.src = src;
+      audioPlayer.play().catch(function(){});
+      btn.textContent = "⏸"; currentBtn = btn;
+    });
+  });
+}
+async function loadMusic(){
+  try{
+    const r = await fetch("/api/music");
+    if(!r.ok) throw new Error("http " + r.status);
+    renderMusic(await r.json());
+  }catch(e){
+    renderMusic({ ok:false, reason:"upstream" });
+  }
+}
+audioPlayer.addEventListener("ended", function(){
+  if(currentBtn){ currentBtn.textContent = "▶"; currentBtn = null; }
+});
+loadMusic();
+setInterval(loadMusic, MUSIC_INTERVAL);
+
+// ====== 节日皮肤：跨年夜 / 春节自动换红 ======
+// 春节表：公历年 -> { eve: 除夕 MM-DD, day1: 正月初一 MM-DD }
+const SPRING = {
+  2027:{eve:"02-05", day1:"02-06"},
+  2028:{eve:"01-25", day1:"01-26"},
+  2029:{eve:"02-12", day1:"02-13"},
+  2030:{eve:"02-02", day1:"02-03"},
+  2031:{eve:"01-22", day1:"01-23"},
+};
+function md(d){ return String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
+function inFestival(now){
+  const m = md(now), y = now.getFullYear();
+  // 跨年夜 / 元旦：12-31、01-01
+  if(m==="12-31" || m==="01-01") return true;
+  // 春节：除夕起 4 天（除夕、初一、初二、初三）
+  const sp = SPRING[y];
+  if(sp){
+    const eve = new Date(y, +sp.eve.slice(0,2)-1, +sp.eve.slice(3,5));
+    for(let i=0;i<4;i++){
+      const t = new Date(eve); t.setDate(eve.getDate()+i);
+      if(md(t)===m) return true;
+    }
+  }
+  return false;
+}
+
+// 常见路径直达：单页回退首页后，按地址路径展开并滚动到对应区块
+function routeByPath(){
+  const p = (location.pathname || "/").replace(/\/+$/, "") || "/";
+  const map = {
+    "/music":"music", "/tracks":"music", "/jamendo":"music",
+    "/about":"about", "/list":"boards"
+  };
+  const id = map[p];
+  if(!id) return;
+  const el = document.getElementById(id);
+  if(!el) return;
+  const sec = el.closest("section") || el;
+  sec.classList.add("open");
+  el.scrollIntoView({behavior:"smooth", block:"start"});
+}
+
+q.addEventListener("input", () => render(q.value));
+render("");
+loadSite();
+setInterval(loadSite, SITE_INTERVAL);
+// SSE 推送：后台保存配置后立即刷新前台，不等轮询
+try{
+  const es=new EventSource("/api/site-events");
+  es.onmessage=()=>loadSite();
+  es.onerror=()=>{};  // 断线由 EventSource 自动重连，轮询兜底
+}catch(e){}
+routeByPath();
+</script>
+</body>
+</html>

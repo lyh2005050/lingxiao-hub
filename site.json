@@ -1,0 +1,230 @@
+{
+  "title": "凌霄中枢",
+  "subtitle": "",
+  "footer": "改链接：在后台「链接管理」里增删改；天气数据由本机后端代理获取。",
+  "announcement": "",
+  "theme": "pink",
+  "modules": {
+    "weather": true,
+    "music": true,
+    "access": true
+  },
+  "groups": [
+    {
+      "id": "g1",
+      "icon": "📡",
+      "title": "无线电 / SDR",
+      "links": [
+        {
+          "id": "l1",
+          "icon": "📡",
+          "name": "just Jakob WebSDR",
+          "url": "https://sdr2.justjakob.de/",
+          "desc": "德国公开短波接收",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l2",
+          "icon": "📻",
+          "name": "k1ra.us UberSDR",
+          "url": "http://kiwisdr.k1ra.us:8073/",
+          "desc": "在线 Web SDR 接收站（水波图）",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l3",
+          "icon": "📻",
+          "name": "BH4DTS OpenWebRX",
+          "url": "http://sdr.bh4dts.site:8073/",
+          "desc": "OpenWebRX 在线接收站（水波图）",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l4",
+          "icon": "🛰️",
+          "name": "NOAA 气象卫星",
+          "url": "https://www.nesdis.noaa.gov/",
+          "desc": "极轨卫星云图接收参考",
+          "hidden": false,
+          "pinned": false
+        }
+      ]
+    },
+    {
+      "id": "g2",
+      "icon": "📡",
+      "title": "SDR 软件 / 官网",
+      "links": [
+        {
+          "id": "l5",
+          "icon": "🗺️",
+          "name": "ReceiverBook 目录",
+          "url": "https://www.receiverbook.de/",
+          "desc": "全球在线 SDR 接收站目录（可筛 OpenWebRX）",
+          "hidden": false,
+          "pinned": false
+        }
+      ]
+    },
+    {
+      "id": "g3",
+      "icon": "🖥️",
+      "title": "服务器 / 运维",
+      "links": [
+        {
+          "id": "l6",
+          "icon": "🐍",
+          "name": "本机导航",
+          "url": "https://example.com/",
+          "desc": "64M 小鸡本机面板",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l7",
+          "icon": "🐳",
+          "name": "Docker 文档",
+          "url": "https://docs.docker.com/",
+          "desc": "容器命令速查",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l8",
+          "icon": "📓",
+          "name": "Debian 手册",
+          "url": "https://www.debian.org/doc/",
+          "desc": "系统与包管理",
+          "hidden": false,
+          "pinned": false
+        }
+      ]
+    },
+    {
+      "id": "g4",
+      "icon": "🛡️",
+      "title": "安全 / 漏洞",
+      "links": [
+        {
+          "id": "l9",
+          "icon": "🛡️",
+          "name": "NVD 漏洞库",
+          "url": "https://nvd.nist.gov/",
+          "desc": "NIST 通用 CVE 检索与评分",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l10",
+          "icon": "📋",
+          "name": "CVE 官方目录",
+          "url": "https://www.cve.org/",
+          "desc": "全球 CVE 编号与详情",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l11",
+          "icon": "🇨🇳",
+          "name": "CNNVD 国家漏洞库",
+          "url": "https://www.cnnvd.org.cn/",
+          "desc": "国内漏洞标准库",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l12",
+          "icon": "🚨",
+          "name": "CISA 被利用目录",
+          "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+          "desc": "正在野利用的高危漏洞",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l13",
+          "icon": "🐧",
+          "name": "Ubuntu 安全公告",
+          "url": "https://ubuntu.com/security/notices",
+          "desc": "Debian/Ubuntu 包补丁",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l14",
+          "icon": "🎩",
+          "name": "Red Hat CVE 公告",
+          "url": "https://access.redhat.com/security/security-updates/cve",
+          "desc": "RHEL 内核与组件漏洞",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l15",
+          "icon": "💥",
+          "name": "Exploit-DB 利用库",
+          "url": "https://www.exploit-db.com/",
+          "desc": "公开漏洞利用样本参考",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l16",
+          "icon": "🗃️",
+          "name": "OSV 开源漏洞库",
+          "url": "https://osv.dev/",
+          "desc": "按软件包查依赖漏洞",
+          "hidden": false,
+          "pinned": false
+        }
+      ]
+    },
+    {
+      "id": "g5",
+      "icon": "🧰",
+      "title": "常用工具",
+      "links": [
+        {
+          "id": "l17",
+          "icon": "🐙",
+          "name": "GitHub",
+          "url": "https://github.com/",
+          "desc": "代码与仓库",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l18",
+          "icon": "🔍",
+          "name": "Bing 搜索",
+          "url": "https://www.bing.com/",
+          "desc": "网页检索",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l19",
+          "icon": "🌐",
+          "name": "网页翻译",
+          "url": "https://translate.google.com/",
+          "desc": "外文页面翻译",
+          "hidden": false,
+          "pinned": false
+        },
+        {
+          "id": "l20",
+          "icon": "🧮",
+          "name": "MD5/校验",
+          "url": "https://md5.gromweb.com/",
+          "desc": "文件哈希核对",
+          "hidden": false,
+          "pinned": false
+        }
+      ]
+    }
+  ],
+  "updated_at": "2026-12-07 22:46:15"
+}

@@ -1,0 +1,36 @@
+# 运行日志
+*.log
+
+# 运行时状态与账号（含密码哈希，不入库）
+admin.json
+admin.json.tmp
+maintain.json
+maintain.json.tmp
+
+# TLS 证书与私钥
+cert/
+cert-*/
+*.pem
+*.key
+*.crt
+
+# 备份文件
+*.bak
+*.bak-*
+*.bak.*
+backup-*/
+*.tar.gz
+
+# 环境变量（真实密钥放这里，仓库只提交 .env.example）
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+
+# 自定义字体（商业授权字体不随源码分发，按 README 自行放置）
+fonts/
+
+# 系统文件
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1907 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+DIY Dashy 静态导航 · 零依赖后端（仅 Python 标准库）
+只托管同目录下的静态文件，无数据库、无构建器。
+"""
+import gzip
+import hashlib
+import json
+import queue
+import mimetypes
+import os
+import re
+import secrets
+import socket
+import ssl
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PORT = int(os.environ.get("PORT", "80"))
+HOST = os.environ.get("HOST", "::")
+
+# 维护模式：开启后所有请求返回 maintenance.html（503）；置 0 或改 False 即恢复原站
+MAINTENANCE = os.environ.get("MAINTENANCE", "0") == "1"
+MAINTENANCE_PAGE = os.path.join(BASE_DIR, "maintenance.html")
+
+# 定时维护系统：窗口配置持久化到本地 JSON，后台可改；时间均按北京时间(UTC+8)
+MAINTAIN_CONF = os.path.join(BASE_DIR, "maintain.json")
+_BJ_TZ = timezone(timedelta(hours=8))
+_mt_lock = threading.Lock()
+
+# 后台登录会话（内存态，进程重启即失效，需重新登录）
+_MT_SESSIONS = {}
+_SESS_LOCK = threading.Lock()
+SESSION_TTL = 12 * 3600
+COOKIE_NAME = "mt_admin_session"
+ADMIN_USER = os.environ.get("ADMIN_USER", "admin")
+ADMIN_PASS = os.environ.get("ADMIN_PASS", "admin")
+
+# 站点外观/内容配置、后台账号、操作日志
+SITE_CONF = os.path.join(BASE_DIR, "site.json")
+ADMIN_CONF = os.path.join(BASE_DIR, "admin.json")
+ADMIN_LOG = os.path.join(BASE_DIR, "admin.log")
+_site_lock = threading.Lock()
+_admin_lock = threading.Lock()
+# SSE 订阅：站点配置变更时向在线前台广播
+_sse_subs = set()
+_sse_lock = threading.Lock()
+_fail = {}            # ip -> {"n": int, "until": float}
+_FAIL_MAX = 5
+_FAIL_LOCK = 600     # 失败锁定秒数
+# 后台链接探活：异步线程 + 内存缓存，避免单次长连接被网关超时掐断
+_probe_lock = threading.Lock()
+_probe_busy = False
+_probe_results = {}
+
+
+def _parse_cookie(header, name):
+    if not header:
+        return ""
+    for part in header.split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == name:
+            return v.strip()
+    return ""
+
+
+def _session_cookie(sid):
+    return f"{COOKIE_NAME}={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL}"
+
+
+def _clear_cookie():
+    return f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+
+# 访问日志：追加写文件，超过阈值轮转保留一份；同时输出到 stderr 进 journal
+ACCESS_LOG = os.environ.get("ACCESS_LOG", os.path.join(BASE_DIR, "access.log"))
+ACCESS_LOG_MAX = 5 * 1024 * 1024  # 5MB
+_access_lock = threading.Lock()
+
+# ---- systemd 看门狗喂狗（零依赖，经 /run/systemd/notify Unix socket）----
+_NOTIFY_SOCK = "/run/systemd/notify"
+
+
+def _sd_notify(state):
+    """向 systemd 发送 notify 消息；非 systemd 环境静默跳过。"""
+    try:
+        if not os.path.exists(_NOTIFY_SOCK):
+            return
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        s.connect(_NOTIFY_SOCK)
+        s.sendall(state.encode())
+        s.close()
+    except OSError:
+        pass
+
+
+def _watchdog_loop(interval):
+    """后台喂狗线程：先上报 READY，再周期性 WATCHDOG=1。"""
+    _sd_notify("READY=1\n")
+    while True:
+        time.sleep(interval)
+        _sd_notify("WATCHDOG=1\n")
+
+
+def _append_access(line):
+    try:
+        if os.path.exists(ACCESS_LOG) and os.path.getsize(ACCESS_LOG) > ACCESS_LOG_MAX:
+            try:
+                os.replace(ACCESS_LOG, ACCESS_LOG + ".1")
+            except OSError:
+                pass
+        with _access_lock, open(ACCESS_LOG, "a", encoding="utf-8") as f:
+            f.write(line)
+        sys.stderr.write(line)
+    except Exception:
+        pass
+
+
+_ACCESS_RE = re.compile(r'^\[(.+?)\] (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) "(.*)"$')
+
+
+def _read_access_log(limit):
+    """读取访问日志尾部 limit 条，最新在前；文件缺失或解析失败返回空。"""
+    entries = []
+    total = 0
+    try:
+        with open(ACCESS_LOG, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+        total = len(lines)
+        for line in lines[-limit:]:
+            m = _ACCESS_RE.match(line)
+            if not m:
+                continue
+            t, ip, method, p, code, b, ms, ua = m.groups()
+            entries.append({
+                "time": t, "ip": ip, "method": method, "path": p,
+                "code": code, "bytes": b, "ms": ms, "ua": ua,
+            })
+        entries.reverse()
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+    return total, entries
+
+
+# ===== 定时维护系统 =====
+def _now_bj():
+    return datetime.now(_BJ_TZ)
+
+
+def _parse_bj_dt(s):
+    """解析 'YYYY-MM-DD HH:MM' 为北京时间 datetime；非法返回 None。"""
+    if not isinstance(s, str):
+        return None
+    try:
+        return datetime.strptime(s.strip(), "%Y-%m-%d %H:%M").replace(tzinfo=_BJ_TZ)
+    except ValueError:
+        return None
+
+
+def _default_mt_conf():
+    return {"enabled": False, "windows": [], "updated_at": ""}
+
+
+def _load_mt_conf():
+    """读取维护配置；文件缺失/损坏时回退默认并落盘。"""
+    conf = _default_mt_conf()
+    try:
+        with open(MAINTAIN_CONF, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            conf["enabled"] = bool(data.get("enabled", False))
+            wins = data.get("windows", [])
+            if isinstance(wins, list):
+                clean = []
+                for w in wins:
+                    if isinstance(w, dict) and _parse_bj_dt(w.get("start")) and _parse_bj_dt(w.get("end")):
+                        clean.append({
+                            "id": str(w.get("id") or secrets.token_hex(6)),
+                            "start": w["start"].strip(), "end": w["end"].strip(),
+                            "enabled": bool(w.get("enabled", True)),
+                        })
+                conf["windows"] = clean
+            conf["updated_at"] = str(data.get("updated_at") or "")
+    except FileNotFoundError:
+        _save_mt_conf(conf)
+    except Exception:
+        pass
+    return conf
+
+
+def _save_mt_conf(conf):
+    conf["updated_at"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
+    tmp = MAINTAIN_CONF + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(conf, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, MAINTAIN_CONF)
+
+
+def _mt_active(conf):
+    """当前是否处于维护：静态开关 > 手动开关 > 定时窗口命中。"""
+    if MAINTENANCE:
+        return True
+    if conf.get("enabled"):
+        return True
+    now = _now_bj()
+    for w in conf.get("windows", []):
+        if not w.get("enabled", True):
+            continue
+        st, en = _parse_bj_dt(w.get("start")), _parse_bj_dt(w.get("end"))
+        if st and en and st <= now <= en:
+            return True
+    return False
+
+
+# ===== 后台账号（PBKDF2 哈希，不存明文） =====
+def _hash_pwd(pwd, salt):
+    return hashlib.pbkdf2_hmac("sha256", str(pwd).encode("utf-8"),
+                               str(salt).encode("utf-8"), 120000).hex()
+
+
+def _default_admin():
+    salt = secrets.token_hex(16)
+    return {"username": ADMIN_USER, "salt": salt,
+            "pass_hash": _hash_pwd(ADMIN_PASS, salt)}
+
+
+def _load_admin():
+    try:
+        with open(ADMIN_CONF, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and d.get("salt") and d.get("pass_hash"):
+            return d
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+    a = _default_admin()
+    _save_admin(a)
+    return a
+
+
+def _save_admin(admin):
+    tmp = ADMIN_CONF + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(admin, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, ADMIN_CONF)
+
+
+def _admin_log(action, detail=""):
+    try:
+        ts = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
+        with open(ADMIN_LOG, "a", encoding="utf-8") as f:
+            f.write("[%s] %s %s\n" % (ts, action, detail))
+    except Exception:
+        pass
+
+
+# ===== 站点外观 / 链接配置 =====
+def _default_site():
+    return {
+        "title": "凌霄中枢",
+        "subtitle": "",
+        "footer": "改链接：在后台「链接管理」里增删改；天气数据由本机后端代理获取。",
+        "announcement": "",
+        "theme": "pink",
+        "modules": {"weather": True, "music": True, "access": True},
+        "groups": [
+            {"id": "g1", "icon": "📡", "title": "无线电 / SDR", "links": [
+                {"id": "l1", "icon": "📡", "name": "just Jakob WebSDR", "url": "https://sdr2.justjakob.de/", "desc": "德国公开短波接收", "hidden": False, "pinned": False},
+                {"id": "l2", "icon": "📻", "name": "k1ra.us UberSDR", "url": "http://kiwisdr.k1ra.us:8073/", "desc": "在线 Web SDR 接收站（水波图）", "hidden": False, "pinned": False},
+                {"id": "l3", "icon": "📻", "name": "BH4DTS OpenWebRX", "url": "http://sdr.bh4dts.site:8073/", "desc": "OpenWebRX 在线接收站（水波图）", "hidden": False, "pinned": False},
+                {"id": "l4", "icon": "🛰️", "name": "NOAA 气象卫星", "url": "https://www.nesdis.noaa.gov/", "desc": "极轨卫星云图接收参考", "hidden": False, "pinned": False},
+            ]},
+            {"id": "g2", "icon": "📡", "title": "SDR 软件 / 官网", "links": [
+                {"id": "l5", "icon": "🗺️", "name": "ReceiverBook 目录", "url": "https://www.receiverbook.de/", "desc": "全球在线 SDR 接收站目录（可筛 OpenWebRX）", "hidden": False, "pinned": False},
+            ]},
+            {"id": "g3", "icon": "🖥️", "title": "服务器 / 运维", "links": [
+                {"id": "l6", "icon": "🐍", "name": "本机导航", "url": "https://example.com/", "desc": "自建服务（示例）", "hidden": False, "pinned": False},
+                {"id": "l7", "icon": "🐳", "name": "Docker 文档", "url": "https://docs.docker.com/", "desc": "容器命令速查", "hidden": False, "pinned": False},
+                {"id": "l8", "icon": "📓", "name": "Debian 手册", "url": "https://www.debian.org/doc/", "desc": "系统与包管理", "hidden": False, "pinned": False},
+            ]},
+            {"id": "g4", "icon": "🛡️", "title": "安全 / 漏洞", "links": [
+                {"id": "l9", "icon": "🛡️", "name": "NVD 漏洞库", "url": "https://nvd.nist.gov/", "desc": "NIST 通用 CVE 检索与评分", "hidden": False, "pinned": False},
+                {"id": "l10", "icon": "📋", "name": "CVE 官方目录", "url": "https://www.cve.org/", "desc": "全球 CVE 编号与详情", "hidden": False, "pinned": False},
+                {"id": "l11", "icon": "🇨🇳", "name": "CNNVD 国家漏洞库", "url": "https://www.cnnvd.org.cn/", "desc": "国内漏洞标准库", "hidden": False, "pinned": False},
+                {"id": "l12", "icon": "🚨", "name": "CISA 被利用目录", "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog", "desc": "正在野利用的高危漏洞", "hidden": False, "pinned": False},
+                {"id": "l13", "icon": "🐧", "name": "Ubuntu 安全公告", "url": "https://ubuntu.com/security/notices", "desc": "Debian/Ubuntu 包补丁", "hidden": False, "pinned": False},
+                {"id": "l14", "icon": "🎩", "name": "Red Hat CVE 公告", "url": "https://access.redhat.com/security/security-updates/cve", "desc": "RHEL 内核与组件漏洞", "hidden": False, "pinned": False},
+                {"id": "l15", "icon": "💥", "name": "Exploit-DB 利用库", "url": "https://www.exploit-db.com/", "desc": "公开漏洞利用样本参考", "hidden": False, "pinned": False},
+                {"id": "l16", "icon": "🗃️", "name": "OSV 开源漏洞库", "url": "https://osv.dev/", "desc": "按软件包查依赖漏洞", "hidden": False, "pinned": False},
+            ]},
+            {"id": "g5", "icon": "🧰", "title": "常用工具", "links": [
+                {"id": "l17", "icon": "🐙", "name": "GitHub", "url": "https://github.com/", "desc": "代码与仓库", "hidden": False, "pinned": False},
+                {"id": "l18", "icon": "🔍", "name": "Bing 搜索", "url": "https://www.bing.com/", "desc": "网页检索", "hidden": False, "pinned": False},
+                {"id": "l19", "icon": "🌐", "name": "网页翻译", "url": "https://translate.google.com/", "desc": "外文页面翻译", "hidden": False, "pinned": False},
+                {"id": "l20", "icon": "🧮", "name": "MD5/校验", "url": "https://md5.gromweb.com/", "desc": "文件哈希核对", "hidden": False, "pinned": False},
+            ]},
+        ],
+        "updated_at": "",
+    }
+
+
+def _load_site():
+    site = _default_site()
+    try:
+        with open(SITE_CONF, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            for k in ("title", "subtitle", "footer", "announcement", "theme"):
+                if k in data:
+                    site[k] = str(data[k])
+            mods = data.get("modules")
+            if isinstance(mods, dict):
+                for k in ("weather", "music", "access"):
+                    site["modules"][k] = bool(mods.get(k, True))
+            if isinstance(data.get("groups"), list):
+                site["groups"] = data["groups"]
+    except FileNotFoundError:
+        _save_site(site)
+    except Exception:
+        pass
+    return site
+
+
+def _broadcast_site_changed():
+    with _sse_lock:
+        subs = list(_sse_subs)
+    for q in subs:
+        try:
+            q.put_nowait("changed")
+        except Exception:
+            pass
+
+
+def _save_site(site):
+    site["updated_at"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
+    tmp = SITE_CONF + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(site, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, SITE_CONF)
+    _broadcast_site_changed()
+
+
+def _clean_link(l):
+    if not isinstance(l, dict):
+        return None
+    url = str(l.get("url", "")).strip()
+    name = str(l.get("name", "")).strip()
+    if not name or not (url.startswith("http://") or url.startswith("https://")):
+        return None
+    return {
+        "id": str(l.get("id") or secrets.token_hex(6)),
+        "icon": str(l.get("icon", "") or "🔗"),
+        "name": name, "url": url,
+        "desc": str(l.get("desc", "") or ""),
+        "hidden": bool(l.get("hidden", False)),
+        "pinned": bool(l.get("pinned", False)),
+    }
+
+
+def _clean_site(data):
+    """清洗后台提交的站点配置，丢弃非法分组/链接。"""
+    out = _default_site()
+    if not isinstance(data, dict):
+        return out
+    for k in ("title", "subtitle", "footer", "announcement"):
+        if k in data:
+            out[k] = str(data[k])[:200]
+    theme = str(data.get("theme", "pink"))
+    out["theme"] = theme if re.fullmatch(r"[A-Za-z0-9\-]{1,32}", theme) else "pink"
+    mods = data.get("modules")
+    if isinstance(mods, dict):
+        for k in ("weather", "music", "access"):
+            out["modules"][k] = bool(mods.get(k, True))
+    groups = []
+    for g in data.get("groups", []) or []:
+        if not isinstance(g, dict):
+            continue
+        title = str(g.get("title", "")).strip()
+        if not title:
+            continue
+        links = [c for c in (_clean_link(x) for x in g.get("links", []) or []) if c]
+        groups.append({
+            "id": str(g.get("id") or secrets.token_hex(6)),
+            "icon": str(g.get("icon", "") or "📁"),
+            "title": title, "links": links,
+        })
+    out["groups"] = groups
+    return out
+
+
+def _public_site(site):
+    """下发到前台的公开配置：剔除隐藏链接与内部标记。"""
+    groups = []
+    for g in site.get("groups", []):
+        links = [{
+            "icon": l.get("icon", ""), "name": l.get("name", ""),
+            "url": l.get("url", ""), "desc": l.get("desc", ""),
+        } for l in g.get("links", []) if not l.get("hidden")]
+        if links:
+            groups.append({"icon": g.get("icon", ""), "title": g.get("title", ""), "links": links})
+    return {
+        "title": site.get("title", "凌霄中枢"),
+        "subtitle": site.get("subtitle", ""),
+        "announcement": site.get("announcement", ""),
+        "theme": site.get("theme", "pink"),
+        "modules": site.get("modules", {}),
+        "groups": groups,
+    }
+
+
+# 和风天气：Key 与专属 Host 只留在后端，不下发到前端
+QW_KEY = os.environ.get("QW_KEY", "")
+QW_HOST = os.environ.get("QW_HOST", "devapi.qweather.com")
+QW_LOC = os.environ.get("QW_LOC", "111.7012,40.7925")  # 经度,纬度（呼和浩特赛罕区）
+QW_CACHE_TTL = int(os.environ.get("QW_CACHE_TTL", "120"))  # 成功结果缓存秒数，窗口内不回源和风
+OM_AIR_HOST = os.environ.get("OM_AIR_HOST", "air-quality-api.open-meteo.com")  # 免 key 空气质量源
+
+_qw_lock = threading.Lock()
+_qw_cache = {}  # loc("lon,lat") -> {"data":..., "ts":...}，按坐标分别缓存
+_qw_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
+_QW_MAX_CACHE = 10  # 最多保留多少个坐标的缓存，控制 64M 内存
+
+
+def _valid_loc(lon, lat):
+    """校验经纬度，返回 'lon,lat'（两位小数）；非法返回 None。"""
+    try:
+        lon = float(lon)
+        lat = float(lat)
+    except (TypeError, ValueError):
+        return None
+    if -180 <= lon <= 180 and -90 <= lat <= 90:
+        return "%.2f,%.2f" % (lon, lat)
+    return None
+
+
+def _qw_get(path, query):
+    qs = urllib.parse.urlencode(query)
+    url = "https://%s%s?%s" % (QW_HOST, path, qs)
+    req = urllib.request.Request(url, headers={"User-Agent": "dashy/1.0"})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        raw = r.read()
+    if raw[:2] == b"\x1f\x8b":  # gzip
+        raw = gzip.decompress(raw)
+    return json.loads(raw.decode("utf-8"))
+
+
+def _norm_day(d):
+    return {
+        "date": d.get("fxDate"),
+        "textDay": d.get("textDay"),
+        "textNight": d.get("textNight"),
+        "iconDay": d.get("iconDay"),
+        "iconNight": d.get("iconNight"),
+        "tempMax": d.get("tempMax"),
+        "tempMin": d.get("tempMin"),
+        "windDir": d.get("windDirDay"),
+        "windScale": d.get("windScaleDay"),
+        "windSpeed": d.get("windSpeedDay"),
+        "humidity": d.get("humidity"),
+        "precip": d.get("precip"),
+        "uvIndex": d.get("uvIndex"),
+        "vis": d.get("vis"),
+        "cloud": d.get("cloud"),
+        "sunrise": d.get("sunrise"),
+        "sunset": d.get("sunset"),
+        "moonPhase": d.get("moonPhase"),
+    }
+
+
+def _norm_hour(h):
+    return {
+        "fxTime": h.get("fxTime"),
+        "temp": h.get("temp"),
+        "icon": h.get("icon"),
+        "text": h.get("text"),
+        "windDir": h.get("windDir"),
+        "windScale": h.get("windScale"),
+        "windSpeed": h.get("windSpeed"),
+        "humidity": h.get("humidity"),
+        "pop": h.get("pop"),
+        "precip": h.get("precip"),
+        "pressure": h.get("pressure"),
+        "cloud": h.get("cloud"),
+        "dew": h.get("dew"),
+    }
+
+
+def _pm25_level(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return "暂无", "#8b95a7"
+    if v <= 35:
+        return "优", "#3ddc84"
+    if v <= 75:
+        return "良", "#e8c53a"
+    if v <= 115:
+        return "轻度污染", "#f08a24"
+    if v <= 150:
+        return "中度污染", "#e0453a"
+    if v <= 250:
+        return "重度污染", "#8e44ad"
+    return "严重污染", "#7a1f1f"
+
+
+def _fetch_air_om(loc):
+    parts = (loc.split(",") + [None, None])[:2]
+    lon, lat = parts[0], parts[1]
+    if not lon or not lat:
+        return None
+    qs = urllib.parse.urlencode({"latitude": lat, "longitude": lon, "current": "pm2_5,pm10", "timezone": "auto"})
+    url = "https://%s/v1/air-quality?%s" % (OM_AIR_HOST, qs)
+    req = urllib.request.Request(url, headers={"User-Agent": "dashy/1.0"})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        raw = r.read()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    cur = (json.loads(raw.decode("utf-8")).get("current") or {})
+    pm25, pm10 = cur.get("pm2_5"), cur.get("pm10")
+    if pm25 is None and pm10 is None:
+        return None
+    cat, color = _pm25_level(pm25)
+    return {"aqi": None, "category": cat, "color": color, "primary": "", "pm25": pm25, "pm10": pm10}
+
+
+def _norm_alert(a):
+    ct = a.get("color") or {}
+    et = a.get("eventType") or {}
+    return {
+        "id": a.get("id"),
+        "sender": a.get("senderName"),
+        "type": et.get("name"),
+        "icon": a.get("icon"),
+        "color": ct.get("code"),
+        "severity": a.get("severity"),
+        "headline": a.get("headline"),
+        "description": a.get("description"),
+        "instruction": a.get("instruction"),
+        "issuedTime": a.get("issuedTime"),
+        "expireTime": a.get("expireTime"),
+    }
+
+
+def _parse_iso(s):
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
+def _alert_active(a, now):
+    """按发布/失效时间窗口判断：未到生效时间或已过失效时间的预警不展示；时间缺失则保留。"""
+    exp = _parse_iso(a.get("expireTime"))
+    if exp and now >= exp:
+        return False
+    iss = _parse_iso(a.get("issuedTime"))
+    if iss and now < iss:
+        return False
+    return True
+
+
+def _filter_alerts(out):
+    now = datetime.now(timezone.utc)
+    out["alerts"] = [a for a in out.get("alerts", []) if _alert_active(a, now)]
+    return out
+
+
+def fetch_qweather(loc):
+    # 实况天气（对齐和风 App 顶部当前天气）
+    now_data = _qw_get("/v7/weather/now", {"location": loc, "key": QW_KEY})
+    if now_data.get("code") != "200":
+        raise RuntimeError("qweather now code " + str(now_data.get("code")))
+    n = now_data["now"]
+    out = {
+        "ok": True,
+        "icon": n.get("icon"),
+        "text": n.get("text"),
+        "temp": n.get("temp"),
+        "windDir": n.get("windDir"),
+        "windScale": n.get("windScale"),
+        "windSpeed": n.get("windSpeed"),
+        "humidity": n.get("humidity"),
+        "feelsLike": n.get("feelsLike"),
+        "pressure": n.get("pressure"),
+        "vis": n.get("vis"),
+        "cloud": n.get("cloud"),
+        "dew": n.get("dew"),
+        "precip": n.get("precip"),
+        "obsTime": n.get("obsTime"),
+        "daily": [],
+        "hourly": [],
+        "air": None,
+        "indices": [],
+        "alerts": [],
+    }
+    # 未来 7 天逐天预报（拉取失败不阻断实况展示）
+    try:
+        fc = _qw_get("/v7/weather/7d", {"location": loc, "key": QW_KEY})
+        if fc.get("code") == "200":
+            out["daily"] = [_norm_day(x) for x in fc.get("daily", [])]
+    except Exception:
+        out["daily"] = []
+    # 未来 24 小时逐小时预报（拉取失败不阻断实况展示）
+    try:
+        hc = _qw_get("/v7/weather/24h", {"location": loc, "key": QW_KEY})
+        if hc.get("code") == "200":
+            out["hourly"] = [_norm_hour(x) for x in hc.get("hourly", [])]
+    except Exception:
+        out["hourly"] = []
+    # 实时空气质量（Open-Meteo，拉取失败不阻断实况展示）
+    try:
+        out["air"] = _fetch_air_om(loc)
+    except Exception:
+        out["air"] = None
+    # 生活指数（运动/洗车/穿衣/紫外线/舒适度/感冒，拉取失败不阻断实况展示）
+    try:
+        ic = _qw_get("/v7/indices/1d", {"location": loc, "key": QW_KEY, "type": "1,2,3,5,8,9"})
+        if ic.get("code") == "200":
+            out["indices"] = [{
+                "type": x.get("type"), "name": x.get("name"),
+                "category": x.get("category"), "text": x.get("text"),
+                "date": x.get("date"),
+            } for x in ic.get("daily", [])]
+    except Exception:
+        out["indices"] = []
+    # 生效中的官方预警（拉取失败不阻断天气展示）
+    try:
+        lon_s, lat_s = loc.split(",")[:2]
+        alert = _qw_get("/weatheralert/v1/current/%s/%s" % (lat_s, lon_s),
+                        {"key": QW_KEY, "localTime": "true", "lang": "zh"})
+        out["alerts"] = [_norm_alert(a) for a in alert.get("alerts", [])]
+    except Exception:
+        out["alerts"] = []
+    return out
+
+
+def get_weather(loc=None):
+    """带缓存与单飞：loc 为空时用默认固定坐标；窗口内复用成功结果；失败兜底上次成功数据。"""
+    loc = loc or QW_LOC
+    now = time.time()
+    with _qw_lock:
+        ent = _qw_cache.get(loc)
+        if ent and now - ent["ts"] < QW_CACHE_TTL:
+            out = dict(ent["data"])
+            out["source"] = "cache"
+            out["loc"] = loc
+            _filter_alerts(out)
+            return out
+        try:
+            data = fetch_qweather(loc)
+            _qw_cache[loc] = {"data": data, "ts": now}
+            if len(_qw_cache) > _QW_MAX_CACHE:  # 淘汰最旧坐标
+                oldest = min(_qw_cache, key=lambda k: _qw_cache[k]["ts"])
+                del _qw_cache[oldest]
+            _qw_stat["calls"] += 1
+            _qw_stat["ok"] += 1
+            _qw_stat["last_err"] = None
+            out = dict(data)
+            out["source"] = "live"
+            out["loc"] = loc
+            _filter_alerts(out)
+            return out
+        except Exception as e:
+            _qw_stat["calls"] += 1
+            _qw_stat["fail"] += 1
+            _qw_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+            _qw_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            if ent:
+                out = dict(ent["data"])
+                out["source"] = "stale"
+                out["loc"] = loc
+                _filter_alerts(out)
+                return out
+            raise
+
+
+# ---- Jamendo 独立音乐：只读代理（CC 授权曲库）；client_id 留空时返回待配置占位 ----
+JM_CLIENT_ID = os.environ.get("JM_CLIENT_ID", "")
+JM_HOST = os.environ.get("JM_HOST", "api.jamendo.com")
+JM_CACHE_TTL = int(os.environ.get("JM_CACHE_TTL", "300"))  # 成功结果缓存秒数，省 API 额度
+JM_LIMIT = int(os.environ.get("JM_LIMIT", "12"))
+
+# ===== IndexNow 主动推送 =====
+IN_KEY = os.environ.get("IN_KEY", "")
+IN_SITE = os.environ.get("IN_SITE", "https://example.com")
+IN_HOST = os.environ.get("IN_HOST", "example.com")
+IN_ENDPOINT = os.environ.get("IN_ENDPOINT", "https://api.indexnow.org/indexnow")
+IN_TRIGGER_TOKEN = os.environ.get("IN_TRIGGER_TOKEN", "")
+IN_URLS = [IN_SITE + p for p in ("/", "/about", "/music", "/list", "/tracks", "/jamendo")]
+
+_in_lock = threading.Lock()
+_in_last = {"ts": 0, "ok": None, "code": None, "count": 0, "detail": ""}
+
+
+def indexnow_submit():
+    """向 IndexNow 端点批量提交本站 URL。200/202 均视为受理。"""
+    if not IN_KEY:
+        return {"ok": False, "reason": "no-key"}
+    payload = {
+        "host": IN_HOST,
+        "key": IN_KEY,
+        "keyLocation": "%s/%s.txt" % (IN_SITE, IN_KEY),
+        "urlList": IN_URLS,
+    }
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        IN_ENDPOINT, data=data, method="POST",
+        headers={"Content-Type": "application/json; charset=utf-8", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            code = r.status
+            detail = r.read(200).decode("utf-8", "ignore")
+        ok = code in (200, 202)
+        return {"ok": ok, "code": code, "count": len(IN_URLS), "detail": detail[:200]}
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "code": e.code, "detail": e.read(200).decode("utf-8", "ignore")[:200]}
+    except Exception as e:
+        return {"ok": False, "error": type(e).__name__, "detail": str(e)[:200]}
+
+
+def _indexnow_worker():
+    """启动后延迟推送一次，结果记入 _in_last。"""
+    time.sleep(8)
+    res = indexnow_submit()
+    with _in_lock:
+        _in_last.update({"ts": time.time(), **res})
+
+
+_jm_lock = threading.Lock()
+_jm_cache = {"data": None, "ts": 0}
+_jm_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
+
+
+def _jm_get(search=None):
+    query = {
+        "client_id": JM_CLIENT_ID,
+        "format": "json",
+        "limit": str(JM_LIMIT),
+        "order": "popularity_total",
+    }
+    if search:
+        query["search"] = search
+    qs = urllib.parse.urlencode(query)
+    url = "https://%s/v3.0/tracks/?%s" % (JM_HOST, qs)
+    req = urllib.request.Request(url, headers={"User-Agent": "dashy/1.0"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        raw = r.read()
+    if raw[:2] == b"\x1f\x8b":  # gzip
+        raw = gzip.decompress(raw)
+    return json.loads(raw.decode("utf-8"))
+
+
+def _norm_track(t):
+    return {
+        "name": t.get("name"),
+        "artist": t.get("artist_name"),
+        "cover": t.get("album_image"),
+        "audio": t.get("audio"),
+        "download": t.get("audiodownload"),
+        "downloadAllowed": bool(t.get("audiodownload_allowed")),
+        "license": t.get("license_ccurl"),
+        "shareUrl": t.get("shareurl") or t.get("shorturl"),
+        "duration": t.get("duration"),
+    }
+
+
+def fetch_jamendo(search=None):
+    data = _jm_get(search)
+    hd = data.get("headers") or {}
+    if hd.get("status") != "success":
+        raise RuntimeError("jamendo code %s: %s" % (hd.get("code"), hd.get("error_message")))
+    return {"ok": True, "tracks": [_norm_track(t) for t in data.get("results", [])]}
+
+
+def get_music(search=None):
+    """带缓存：默认榜单缓存 JM_CACHE_TTL 秒；搜索词不缓存。未配置 key 返回占位。"""
+    now = time.time()
+    if not JM_CLIENT_ID:
+        return {"ok": False, "reason": "no-client-id", "tracks": []}
+    with _jm_lock:
+        ent = _jm_cache
+        if ent["data"] and search is None and now - ent["ts"] < JM_CACHE_TTL:
+            out = dict(ent["data"])
+            out["source"] = "cache"
+            return out
+        try:
+            data = fetch_jamendo(search)
+            if search is None:
+                _jm_cache["data"] = data
+                _jm_cache["ts"] = now
+            _jm_stat["calls"] += 1
+            _jm_stat["ok"] += 1
+            _jm_stat["last_err"] = None
+            out = dict(data)
+            out["source"] = "live"
+            return out
+        except Exception as e:
+            _jm_stat["calls"] += 1
+            _jm_stat["fail"] += 1
+            _jm_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+            _jm_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            if ent["data"]:
+                out = dict(ent["data"])
+                out["source"] = "stale"
+                return out
+            raise
+
+
+# 常见对外路径别名：单页应用统一回退到 index.html，前端按路径定位对应区块
+PAGE_ALIAS = {
+    "/about": "index.html",
+    "/music": "index.html",
+    "/list": "index.html",
+    "/tracks": "index.html",
+    "/jamendo": "index.html",
+}
+
+
+
+def _probe_one(url):
+    """后台鉴权后的单链接探活；仅 http/https。"""
+    start = time.time()
+    try:
+        p = urlparse(url)
+        if p.scheme not in ("http", "https"):
+            return {"ok": False, "error": "scheme"}
+        req = urllib.request.Request(url, headers={"User-Agent": "dashy/1.0"})
+        with urllib.request.urlopen(req, timeout=3) as r:
+            r.read(256)
+            code = r.status
+        return {"ok": code < 400, "code": code, "ms": int((time.time() - start) * 1000)}
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "code": e.code, "ms": int((time.time() - start) * 1000)}
+    except Exception as e:
+        return {"ok": False, "code": 0, "error": type(e).__name__}
+
+
+def _probe_worker(site):
+    global _probe_busy, _probe_results
+    with _probe_lock:
+        _probe_busy = True
+    probes = [(l["id"], l["url"]) for g in site.get("groups", []) for l in g.get("links", [])]
+    results = {}
+    rlock = threading.Lock()
+
+    def work(lid, url):
+        try:
+            r = _probe_one(url)
+        except Exception:
+            r = {"ok": False, "error": "timeout"}
+        with rlock:
+            results[lid] = r
+
+    threads = [threading.Thread(target=work, args=(lid, url), daemon=True) for lid, url in probes]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=6)
+    with _probe_lock:
+        _probe_results = results
+        _probe_busy = False
+
+
+class Handler(BaseHTTPRequestHandler):
+    # 不对外暴露标准库与 Python 版本，Server 头使用通用名
+    server_version = "WebServer"
+    sys_version = ""
+    protocol_version = "HTTP/1.1"  # 启用 keep-alive，减少回源重复握手
+
+    def version_string(self):
+        return self.server_version
+
+    def __init__(self, *args, **kwargs):
+        self._req_start = time.time()
+        super().__init__(*args, **kwargs)
+
+    def log_message(self, *args):
+        pass  # 框架默认 stderr 消息不转发；访问日志走 _write_access
+
+    def _client_ip(self):
+        def first(h):
+            v = self.headers.get(h, "")
+            return v.split(",")[0].strip() if v else ""
+        return (first("X-Forwarded-For") or first("EO-Connecting-IP") or
+                first("X-Real-IP") or (self.client_address[0] if self.client_address else "-"))
+
+    def _write_access(self, code, length):
+        try:
+            if self.path.startswith("/api/access-log"):
+                return  # 日志接口自身的轮询不写入访问日志，避免自我污染
+            ms = int((time.time() - self._req_start) * 1000)
+            ua = self.headers.get("User-Agent", "-")
+            ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            line = "[%s] %s %s %s %s %dB %dms \"%s\"\n" % (
+                ts, self._client_ip(), self.command, self.path, code, length, ms, ua)
+            _append_access(line)
+        except Exception:
+            pass
+
+    def _send(self, code, body, ctype, extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or []):
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+        self._write_access(code, len(body))
+
+    def _send_json(self, code, obj, extra=None):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self._send(code, body, "application/json; charset=utf-8", extra=extra)
+
+    def _handle_site_events(self):
+        q = queue.Queue(maxsize=16)
+        with _sse_lock:
+            _sse_subs.add(q)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.wfile.write(b": connected\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    evt = q.get(timeout=15)
+                    self.wfile.write(("data: %s\n\n" % evt).encode("utf-8"))
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            with _sse_lock:
+                _sse_subs.discard(q)
+
+    def _send_maintenance(self):
+        try:
+            with open(MAINTENANCE_PAGE, "rb") as f:
+                body = f.read()
+            self._send(503, body, "text/html; charset=utf-8")
+        except OSError:
+            self._send(503, "站点维护中".encode("utf-8"), "text/plain; charset=utf-8")
+
+    def _mt_conf(self):
+        with _mt_lock:
+            return _load_mt_conf()
+
+    def _sid(self):
+        return _parse_cookie(self.headers.get("Cookie", ""), COOKIE_NAME)
+
+    def _session_valid(self):
+        sid = self._sid()
+        if not sid:
+            return False
+        now = time.time()
+        with _SESS_LOCK:
+            exp = _MT_SESSIONS.get(sid)
+            if exp and exp > now:
+                return True
+            if exp:
+                _MT_SESSIONS.pop(sid, None)
+        return False
+
+    def _issue_session(self):
+        sid = secrets.token_hex(24)
+        with _SESS_LOCK:
+            _MT_SESSIONS[sid] = time.time() + SESSION_TTL
+        return sid
+
+    def _drop_session(self):
+        sid = self._sid()
+        if sid:
+            with _SESS_LOCK:
+                _MT_SESSIONS.pop(sid, None)
+
+    def _mt_auth(self, q):
+        conf = self._mt_conf()
+        if self._session_valid():
+            return True, conf
+        return False, conf
+
+    def _probe_url(self, url):
+        return _probe_one(url)
+
+    def _site_stats(self):
+        total, entries = _read_access_log(100)
+        ips, paths = set(), {}
+        for e in entries:
+            ips.add(e["ip"])
+            p = e["path"]
+            if p.startswith("/api/") or p.endswith((".js", ".css", ".png", ".svg", ".woff2")):
+                continue
+            paths[p] = paths.get(p, 0) + 1
+        top = sorted(paths.items(), key=lambda x: -x[1])[:10]
+        return {
+            "pv": total,
+            "visitors": len(ips),
+            "recent": entries[:20],
+            "top": [{"path": p, "count": c} for p, c in top],
+            "weather": dict(_qw_stat),
+            "music": dict(_jm_stat),
+            "indexnow": dict(_in_last),
+        }
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        q = urllib.parse.parse_qs(urlparse(self.path).query)
+        # 后台管理页/接口在维护模式下仍可访问，便于退出维护
+        if not (path.startswith("/admin/") or path.startswith("/api/admin/")):
+            conf = self._mt_conf()
+            if MAINTENANCE or _mt_active(conf):
+                self._send_maintenance()
+                return
+        if path == "/admin/maintain":
+            ok, conf = self._mt_auth(q)
+            if not ok:
+                self._send(200, _render_login_page().encode("utf-8"), "text/html; charset=utf-8")
+                return
+            self._send(200, _render_admin_page(conf).encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if path == "/api/admin/maintain":
+            ok, conf = self._mt_auth(q)
+            if not ok:
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            self._send_json(200, {
+                "ok": True, "active": _mt_active(conf),
+                "server_time": _now_bj().strftime("%Y-%m-%d %H:%M:%S"),
+                "conf": conf,
+            })
+            return
+        if path == "/api/site-events":
+            self._handle_site_events()
+            return
+        if path == "/api/site":
+            with _site_lock:
+                self._send_json(200, {"ok": True, "site": _public_site(_load_site())})
+            return
+        if path == "/api/admin/site":
+            ok, _ = self._mt_auth(q)
+            if not ok:
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            with _site_lock:
+                self._send_json(200, {"ok": True, "site": _load_site()})
+            return
+        if path == "/api/admin/stats":
+            ok, _ = self._mt_auth(q)
+            if not ok:
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            self._send_json(200, {"ok": True, "stats": self._site_stats()})
+            return
+        if path == "/api/admin/check-links":
+            ok, _ = self._mt_auth(q)
+            if not ok:
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            with _probe_lock:
+                busy = _probe_busy
+                cached = dict(_probe_results)
+            want_start = q.get("start", [""])[0] == "1"
+            if want_start and not busy:
+                with _site_lock:
+                    site = _load_site()
+                def _run_probe():
+                    try:
+                        _probe_worker(site)
+                    except Exception:
+                        import traceback
+                        traceback.print_exc()
+                threading.Thread(target=_run_probe, daemon=True).start()
+                busy = True
+            self._send_json(200, {"ok": True, "busy": busy, "results": cached})
+            return
+        if path == "/api/admin/logs":
+            ok, _ = self._mt_auth(q)
+            if not ok:
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            lines = []
+            try:
+                with open(ADMIN_LOG, "r", encoding="utf-8", errors="replace") as f:
+                    lines = f.read().splitlines()[-100:]
+                lines.reverse()
+            except FileNotFoundError:
+                pass
+            self._send_json(200, {"ok": True, "logs": lines})
+            return
+        if path == "/api/admin/export":
+            ok, _ = self._mt_auth(q)
+            if not ok:
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            with _site_lock:
+                site = _load_site()
+            admin = _load_admin()
+            export = {
+                "site": site,
+                "maintain": self._mt_conf(),
+                "account": {"username": admin.get("username", "admin")},
+                "exported_at": _now_bj().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            body = json.dumps(export, ensure_ascii=False, indent=2).encode("utf-8")
+            self._send(200, body, "application/json; charset=utf-8",
+                       extra=[("Content-Disposition", 'attachment; filename="dashy-backup.json"')])
+            return
+        if path == "/api/weather":
+            q = urllib.parse.parse_qs(urlparse(self.path).query)
+            loc = _valid_loc(q.get("lon", [""])[0], q.get("lat", [""])[0])
+            try:
+                self._send_json(200, get_weather(loc))
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "upstream"})
+            return
+        if path == "/api/weather/stats":
+            with _qw_lock:
+                self._send_json(200, dict(_qw_stat))
+            return
+        if path == "/api/music":
+            q = urllib.parse.parse_qs(urlparse(self.path).query)
+            search = q.get("q", [""])[0].strip() or None
+            try:
+                self._send_json(200, get_music(search))
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "upstream", "tracks": []})
+            return
+        if path == "/api/access-log":
+            q = urllib.parse.parse_qs(urlparse(self.path).query)
+            try:
+                limit = int(q.get("lines", ["50"])[0])
+            except ValueError:
+                limit = 50
+            limit = max(1, min(limit, 100))
+            total, entries = _read_access_log(limit)
+            self._send_json(200, {"ok": True, "total": total, "entries": entries})
+            return
+        if path == "/api/indexnow/status":
+            with _in_lock:
+                self._send_json(200, {"ok": True, "last": dict(_in_last), "urls": len(IN_URLS)})
+            return
+        if path == "/api/indexnow":
+            q = urllib.parse.parse_qs(urlparse(self.path).query)
+            tok = q.get("token", [""])[0]
+            if tok != IN_TRIGGER_TOKEN:
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            res = indexnow_submit()
+            with _in_lock:
+                _in_last.update({"ts": time.time(), **res})
+            self._send_json(200 if res.get("ok") else 502, res)
+            return
+        if path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path in ("/", "/index.html") or path in PAGE_ALIAS:
+            target = os.path.join(BASE_DIR, PAGE_ALIAS.get(path, "index.html"))
+        else:
+            rel = path.lstrip("/")
+            target = os.path.normpath(os.path.join(BASE_DIR, rel))
+            if target != BASE_DIR and not target.startswith(BASE_DIR + os.sep):
+                self._send(403, b"forbidden", "text/plain; charset=utf-8")
+                return
+        if (os.path.basename(target) in ("maintain.json", "site.json", "admin.json")
+                or os.path.basename(target) == "admin.log" or target.endswith(".tmp")):
+            self._send(404, b"not found", "text/plain; charset=utf-8")
+            return
+        if os.path.isdir(target):
+            target = os.path.join(target, "index.html")
+        if not os.path.isfile(target):
+            self._send(404, b"not found", "text/plain; charset=utf-8")
+            return
+        ctype = mimetypes.guess_type(target)[0] or "application/octet-stream"
+        if ctype.startswith(("text/", "image/svg")) or "html" in ctype:
+            ctype += "; charset=utf-8"
+        try:
+            with open(target, "rb") as f:
+                body = f.read()
+            self._send(200, body, ctype)
+        except OSError:
+            self._send(500, b"read error", "text/plain; charset=utf-8")
+
+    def _handle_login(self):
+        ip = self._client_ip()
+        now = time.time()
+        with _admin_lock:
+            fail = _fail.get(ip)
+            if fail and fail["until"] > now:
+                self._send_json(429, {"ok": False, "error": "失败次数过多，请稍后再试"})
+                return
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            raw = self.rfile.read(length) if length else b"{}"
+            if self.headers.get("Content-Type", "").startswith("application/x-www-form-urlencoded"):
+                form = urllib.parse.parse_qs(raw.decode("utf-8"))
+                user = form.get("username", [""])[0]
+                pwd = form.get("password", [""])[0]
+            else:
+                data = json.loads(raw.decode("utf-8") or "{}")
+                user = str(data.get("username", ""))
+                pwd = str(data.get("password", ""))
+        except Exception:
+            self._send_json(400, {"ok": False, "error": "bad request"})
+            return
+        admin = _load_admin()
+        ok_user = secrets.compare_digest(user, str(admin.get("username", "")))
+        ok_pwd = secrets.compare_digest(_hash_pwd(pwd, admin.get("salt", "")),
+                                        str(admin.get("pass_hash", "")))
+        if not (ok_user and ok_pwd):
+            with _admin_lock:
+                f = _fail.setdefault(ip, {"n": 0, "until": 0})
+                f["n"] += 1
+                if f["n"] >= _FAIL_MAX:
+                    f["until"] = now + _FAIL_LOCK
+                    f["n"] = 0
+            _admin_log("login-fail", "ip=%s user=%s" % (ip, user))
+            self._send_json(401, {"ok": False, "error": "账号或密码错误"})
+            return
+        with _admin_lock:
+            _fail.pop(ip, None)
+        sid = self._issue_session()
+        _admin_log("login-ok", "ip=%s" % ip)
+        self._send_json(200, {"ok": True, "redirect": "/admin/maintain"},
+                        extra=[("Set-Cookie", _session_cookie(sid))])
+
+    def _read_json(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            raw = self.rfile.read(length) if length else b"{}"
+            return json.loads(raw.decode("utf-8") or "{}")
+        except Exception:
+            return None
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        q = urllib.parse.parse_qs(urlparse(self.path).query)
+        if path == "/admin/login":
+            self._handle_login()
+            return
+        if path == "/admin/logout":
+            self._drop_session()
+            self._send_json(200, {"ok": True}, extra=[("Set-Cookie", _clear_cookie())])
+            return
+        ok, conf = self._mt_auth(q)
+        if not ok:
+            self._send_json(403, {"ok": False, "error": "forbidden"})
+            return
+
+        if path == "/api/admin/maintain":
+            data = self._read_json()
+            if data is None:
+                self._send_json(400, {"ok": False, "error": "bad json"})
+                return
+            wins = []
+            for w in data.get("windows", []) or []:
+                if not isinstance(w, dict):
+                    continue
+                st, en = _parse_bj_dt(w.get("start")), _parse_bj_dt(w.get("end"))
+                if not st or not en or st >= en:
+                    continue
+                wins.append({
+                    "id": str(w.get("id") or secrets.token_hex(6)),
+                    "start": w["start"].strip(), "end": w["end"].strip(),
+                    "enabled": bool(w.get("enabled", True)),
+                })
+            conf["enabled"] = bool(data.get("enabled", False))
+            conf["windows"] = wins
+            with _mt_lock:
+                _save_mt_conf(conf)
+            _admin_log("maintain-save", "ip=%s" % self._client_ip())
+            self._send_json(200, {"ok": True, "active": _mt_active(conf), "conf": conf})
+            return
+
+        if path == "/api/admin/site":
+            data = self._read_json()
+            if data is None:
+                self._send_json(400, {"ok": False, "error": "bad json"})
+                return
+            clean = _clean_site(data)
+            with _site_lock:
+                _save_site(clean)
+            _admin_log("site-save", "ip=%s groups=%d" % (self._client_ip(), len(clean["groups"])))
+            self._send_json(200, {"ok": True, "site": clean})
+            return
+
+        if path == "/api/admin/account":
+            data = self._read_json()
+            if data is None:
+                self._send_json(400, {"ok": False, "error": "bad json"})
+                return
+            admin = _load_admin()
+            old = str(data.get("old_password", ""))
+            if not secrets.compare_digest(_hash_pwd(old, admin.get("salt", "")),
+                                          str(admin.get("pass_hash", ""))):
+                self._send_json(401, {"ok": False, "error": "旧密码不正确"})
+                return
+            new_user = str(data.get("username", "")).strip()
+            new_pass = str(data.get("password", ""))
+            if new_user:
+                admin["username"] = new_user
+            if new_pass:
+                salt = secrets.token_hex(16)
+                admin["salt"] = salt
+                admin["pass_hash"] = _hash_pwd(new_pass, salt)
+            with _admin_lock:
+                _save_admin(admin)
+            _admin_log("account-change", "ip=%s user=%s" % (self._client_ip(), admin["username"]))
+            self._send_json(200, {"ok": True, "username": admin["username"]})
+            return
+
+        if path == "/api/admin/indexnow":
+            res = indexnow_submit()
+            with _in_lock:
+                _in_last.update({"ts": time.time(), **res})
+            _admin_log("indexnow", "ip=%s ok=%s" % (self._client_ip(), res.get("ok")))
+            self._send_json(200 if res.get("ok") else 502, res)
+            return
+
+        self._send_json(404, {"ok": False, "error": "not found"})
+
+
+def _render_login_page():
+    """后台登录页（粉色风格，纯内联，无外部依赖）。"""
+    page = """<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · 维护后台</title><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:linear-gradient(160deg,#ffe6f0,#ffd9e8,#ffeef5);color:#4a2535;
+  font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+.card{background:#fff;border:1px solid #f6d3e2;border-radius:18px;padding:26px 22px;width:100%;max-width:360px;box-shadow:0 10px 30px rgba(224,75,143,.12)}
+h1{font-size:20px;margin-bottom:6px;text-align:center}
+.note{font-size:12px;color:#9a6678;text-align:center;margin-bottom:18px}
+input{width:100%;background:#fff7fa;border:1px solid #f6d3e2;border-radius:11px;padding:11px 12px;font-size:14px;color:#4a2535;margin-bottom:12px}
+button{width:100%;background:#e04b8f;color:#fff;border:0;border-radius:11px;padding:12px;font-size:15px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button:disabled{opacity:.6;cursor:default}
+.msg{font-size:13px;color:#e04b8f;text-align:center;min-height:18px;margin-top:10px}
+</style></head><body>
+<div class="card">
+  <h1>🔐 维护后台</h1>
+  <div class="note">请输入账号密码登录</div>
+  <form id="f">
+    <input type="text" id="username" placeholder="账号" autocomplete="username" autofocus>
+    <input type="password" id="password" placeholder="密码" autocomplete="current-password">
+    <button type="submit" id="btn">登录</button>
+  </form>
+  <div class="msg" id="msg"></div>
+</div>
+<script>
+const form=document.getElementById("f"),btn=document.getElementById("btn"),msg=document.getElementById("msg");
+let busy=false;
+form.onsubmit=async(e)=>{
+  e.preventDefault();
+  if(busy)return;
+  const username=document.getElementById("username").value.trim();
+  const password=document.getElementById("password").value;
+  if(!username||!password){msg.textContent="请输入账号和密码";return;}
+  busy=true;btn.disabled=true;btn.textContent="登录中…";msg.textContent="";
+  try{
+    const r=await fetch("/admin/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username,password})});
+    let d={};
+    try{d=await r.json();}catch(_){}
+    if(d.ok){location.href=d.redirect||"/admin/maintain";}
+    else{msg.textContent=d.error||("登录失败（"+r.status+"）");busy=false;btn.disabled=false;btn.textContent="登录";}
+  }catch(err){msg.textContent="网络异常，请重试";busy=false;btn.disabled=false;btn.textContent="登录";}
+};
+</script>
+</body></html>"""
+    return page
+
+
+def _render_admin_page(conf):
+    """后台管理页：链接 / 外观 / 统计 / 运维 / 维护 多 Tab（配色随站点主题）。"""
+    site = _load_site()
+    _t = site.get("theme", "pink")
+    if _t not in ("pink", "dark", "red"):
+        _t = "pink"
+    body_cls = "" if _t == "pink" else "theme-" + _t
+    page = """<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>后台 · 凌霄中枢</title><style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg-grad:linear-gradient(160deg,#ffe6f0,#ffd9e8,#ffeef5);
+  --panel:#fff; --panel2:#fff7fa; --line:#f6d3e2;
+  --txt:#4a2535; --sub:#9a6678; --acc:#e04b8f; --acc-dim:#fde7ef;
+}
+body.theme-dark{
+  --bg-grad:linear-gradient(160deg,#16181d,#1d2128,#20242c);
+  --panel:#22262e; --panel2:#2c313b; --line:#3a404c;
+  --txt:#eceff4; --sub:#9aa4b2; --acc:#7aa2f7; --acc-dim:rgba(122,162,247,.16);
+}
+body.theme-red{
+  --bg-grad:linear-gradient(160deg,#4a1414,#5c1b1b,#6e2424);
+  --panel:#4a1818; --panel2:#5a2020; --line:#6e2c2c;
+  --txt:#fdeeee; --sub:#d9a3a3; --acc:#ff5147; --acc-dim:rgba(255,81,71,.20);
+}
+body{background:var(--bg-grad);color:var(--txt);font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;min-height:100vh;padding:24px 16px}
+.wrap{max-width:720px;margin:0 auto}
+button{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button:disabled{opacity:.55;cursor:default}
+h1{font-size:21px;margin-bottom:4px}
+.note{font-size:12px;color:var(--sub);margin-bottom:14px;line-height:1.7}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.tabs button{background:var(--panel);border:1px solid var(--line);color:var(--sub);border-radius:11px;padding:8px 13px;font-size:13px;cursor:pointer}
+.tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
+.tab{display:none}
+.tab.on{display:block}
+.badge{padding:3px 10px;border-radius:8px;font-size:12px;font-weight:700}
+.on-b{background:var(--acc-dim);color:var(--acc)}.off-b{background:var(--panel2);color:var(--sub)}
+label.row{display:flex;align-items:center;gap:10px;font-size:14px;margin:10px 0}
+input,select,textarea{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:8px 10px;font-size:13px;color:var(--txt);font-family:inherit}
+textarea{width:100%;resize:vertical}
+#ap-theme{flex:1;min-width:160px}
+button.act{background:var(--acc);color:#fff;border:0;border-radius:11px;padding:10px 16px;font-size:14px;cursor:pointer}
+button.add{background:var(--panel);border:1px solid var(--acc);color:var(--acc);border-radius:10px;padding:7px 12px;font-size:12.5px;cursor:pointer;margin-top:8px}
+button.mini{flex:none;width:28px;height:28px;border:0;border-radius:8px;background:var(--acc-dim);color:var(--acc);font-size:15px;cursor:pointer}
+button.ghost{background:var(--panel);border:1px solid var(--acc);color:var(--acc);border-radius:11px;padding:10px 16px;font-size:14px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.msg{font-size:13px;margin-top:10px;min-height:18px;color:var(--acc)}
+.empty{color:var(--sub);font-size:13px;padding:12px 0}
+.grp{border:1px dashed var(--line);border-radius:13px;padding:12px;margin-bottom:12px}
+.grp-head{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+.g-icon{width:46px}.g-title{flex:1;min-width:120px}
+.lnk{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:7px 0;border-top:1px dashed var(--line)}
+.l-icon{width:46px}.l-name{flex:1;min-width:110px}.l-url{flex:1;min-width:150px}.l-desc{flex:1;min-width:120px}
+.chk{font-size:12px;color:var(--sub);display:flex;align-items:center;gap:4px}
+.l-status{flex:none;font-size:11.5px;font-weight:700;padding:3px 9px;border-radius:7px;min-width:96px;text-align:center}
+.l-status.ok{background:rgba(31,157,85,.18);color:#35c26f}
+.l-status.bad{background:rgba(217,67,58,.18);color:#ff6b62}
+.l-status.idle{background:var(--panel2);color:var(--sub)}
+.stat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;margin-bottom:12px}
+.stat{background:var(--panel2);border-radius:12px;padding:12px}
+.stat b{font-size:20px;display:block}.stat span{font-size:12px;color:var(--sub)}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
+.log{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--sub);white-space:pre-wrap}
+.win{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;border-bottom:1px dashed var(--line)}
+.win input[data-f=start],.win input[data-f=end]{width:150px}
+</style></head><body class="__BODY_CLS__"><div class="wrap">
+<h1>🛠️ 站点后台</h1>
+<div class="note">登录会话 12 小时有效；改动保存后即时生效。</div>
+<nav class="tabs">
+  <button data-t="links" class="on">🔗 链接</button>
+  <button data-t="appearance">🎨 外观</button>
+  <button data-t="stats">📊 统计</button>
+  <button data-t="ops">🔧 运维</button>
+  <button data-t="maintain">🛠️ 维护</button>
+</nav>
+
+<section id="t-links" class="tab on">
+  <div class="card"><div id="links-box"></div>
+  <button class="add" id="add-group">+ 加分组</button>
+  <div class="bar"><button class="act" id="save-links">保存链接配置</button>
+  <button class="ghost" id="check-links">检测链接可用性</button></div></div>
+</section>
+
+<section id="t-appearance" class="tab">
+  <div class="card">
+    <label class="row">站点标题 <input id="ap-title" style="flex:1"></label>
+    <label class="row">副标题 <input id="ap-subtitle" style="flex:1"></label>
+    <label class="row">公告横幅 <textarea id="ap-announcement" rows="2" placeholder="留空则不显示公告"></textarea></label>
+    <label class="row">页脚说明 <textarea id="ap-footer" rows="2"></textarea></label>
+    <label class="row">主题皮肤
+      <select id="ap-theme"></select>
+    </label>
+    <label class="row">模块开关
+      <label class="chk"><input type="checkbox" id="ap-mod-weather"> 天气</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-music"> 音乐</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-access"> 最近访问</label>
+    </label>
+    <div class="bar"><button class="act" id="save-appearance">保存外观</button></div>
+  </div>
+</section>
+
+<section id="t-stats" class="tab">
+  <div class="card" id="stats-box"><div class="empty">加载中…</div></div>
+</section>
+
+<section id="t-ops" class="tab">
+  <div class="card">
+    <b>修改账号</b>
+    <label class="row">旧密码 <input type="password" id="op-old" style="flex:1"></label>
+    <label class="row">新账号 <input id="op-user" style="flex:1"></label>
+    <label class="row">新密码 <input type="password" id="op-pass" style="flex:1" placeholder="留空则不修改密码"></label>
+    <div class="bar"><button class="act" id="save-account">保存账号</button></div>
+  </div>
+  <div class="card">
+    <b>搜索引擎提交（IndexNow）</b>
+    <div class="bar"><button class="ghost" id="btn-indexnow">立即提交</button>
+    <a class="ghost" href="/api/admin/export" download="dashy-backup.json">⬇ 导出配置备份</a></div>
+    <div class="msg" id="in-msg"></div>
+  </div>
+  <div class="card"><b>操作日志</b><div class="log" id="op-logs">加载中…</div></div>
+</section>
+
+<section id="t-maintain" class="tab">
+  <div class="card">
+    <div class="status">当前状态：<span id="state" class="off-b">读取中…</span> <span id="clock" class="note"></span></div>
+    <label class="row"><input type="checkbox" id="enabled"> 手动强制进入维护（不限时间）</label>
+  </div>
+  <div class="card"><b>定时维护窗口（北京时间）</b>
+    <div id="wins"></div>
+    <button class="add" id="add-win">+ 添加窗口</button>
+  </div>
+  <div class="bar"><button class="act" id="save-mt">保存维护配置</button>
+  <button class="ghost" id="logout">退出登录</button></div>
+</section>
+
+<div class="msg" id="msg"></div>
+</div>
+<script>
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));}
+function msg(t){document.getElementById("msg").textContent=t;}
+
+// 统一后台请求：会话失效跳登录；网络/解析异常抛出，由调用方提示，避免按钮静默无响应
+async function apiFetch(url, opts){
+  let r;
+  try{ r=await fetch(url,opts); }
+  catch(e){ throw new Error("网络超时，请重试"); }
+  if(r.status===401||r.status===403){ location.href="/admin/maintain"; throw new Error("登录已失效"); }
+  let data=null;
+  const ct=r.headers.get("content-type")||"";
+  if(ct.includes("application/json")){ try{data=await r.json();}catch(e){data=null;} }
+  return {status:r.status, data};
+}
+// 提交期间禁用按钮，防止连点堆积；返回恢复函数
+function busy(btn, onText){
+  if(!btn) return function(){};
+  const old=btn.textContent; btn.disabled=true; btn.textContent=onText||"提交中…";
+  return function(){ btn.disabled=false; btn.textContent=old; };
+}
+
+document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{
+  document.querySelectorAll(".tabs button").forEach(x=>x.classList.remove("on"));
+  document.querySelectorAll(".tab").forEach(x=>x.classList.remove("on"));
+  b.classList.add("on");
+  document.getElementById("t-"+b.dataset.t).classList.add("on");
+});
+
+let SITE={title:"",subtitle:"",footer:"",announcement:"",theme:"pink",modules:{weather:true,music:true,access:true},groups:[]};
+let MT={enabled:false,windows:[]};
+// ====== 主题配色库（200+ 浅/深色系，按色相生成）======
+const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
+const PINK_NAMES=[[305,"粉紫"],[320,"梅粉"],[335,"玫粉"],[345,"樱花粉"],[355,"蜜桃粉"],[361,"草莓粉"]];
+function hueName(h){for(const e of HUE_NAMES){if(h<e[0])return e[1];}return "绯红";}
+function pinkName(h){for(const e of PINK_NAMES){if(h<e[0])return e[1];}return "草莓粉";}
+const THEMES={};
+function mkTheme(h,name,dark,s,l){
+  if(!dark){
+    return {name:name,dark:false,vars:{
+      "--bg":`hsl(${h},${s}%,${l}%)`,"--panel":"#ffffff","--panel2":`hsl(${h},${Math.max(s-10,20)}%,${Math.max(l-3,80)}%)`,"--line":`hsl(${h},${Math.max(s-25,20)}%,${Math.max(l-8,78)}%)`,
+      "--txt":`hsl(${h},30%,24%)`,"--sub":`hsl(${h},18%,48%)`,"--acc":`hsl(${h},72%,46%)`,"--acc-dim":`hsla(${h},72%,46%,.14)`,
+      "--bg-grad":`linear-gradient(160deg, hsl(${h},${s}%,${l}%) 0%, hsl(${h},72%,88%) 48%, hsl(${h},70%,93%) 100%)`
+    }};
+  }
+  return {name:name,dark:true,vars:{
+    "--bg":`hsl(${h},32%,11%)`,"--panel":`hsl(${h},22%,18%)`,"--panel2":`hsl(${h},23%,23%)`,"--line":`hsl(${h},20%,29%)`,
+    "--txt":`hsl(${h},22%,92%)`,"--sub":`hsl(${h},16%,66%)`,"--acc":`hsl(${h},72%,66%)`,"--acc-dim":`hsla(${h},72%,66%,.18)`,
+    "--bg-grad":`linear-gradient(160deg, hsl(${h},32%,11%) 0%, hsl(${h},26%,17%) 48%, hsl(${h},24%,20%) 100%)`
+  }};
+}
+(function(){
+  for(let h=0;h<360;h+=3){
+    THEMES[h+"-l"]=mkTheme(h,hueName(h)+"·浅色",false,70,96);
+    THEMES[h+"-d"]=mkTheme(h,hueName(h)+"·深色",true);
+  }
+  for(let h=295;h<=355;h++){
+    THEMES[h+"-l"]=mkTheme(h,pinkName(h)+"·浅色",false,70,96);
+    THEMES[h+"-d"]=mkTheme(h,pinkName(h)+"·深色",true);
+  }
+  const PINK_PRESETS=[
+    ["pk-sakura","樱花粉",340,80,93],
+    ["pk-peach","蜜桃粉",350,78,92],
+    ["pk-rose","玫瑰粉",335,70,90],
+    ["pk-barbie","芭比粉",322,78,88],
+    ["pk-bean","豆沙粉",355,42,86],
+    ["pk-lotus","藕粉",340,32,88],
+    ["pk-straw","草莓粉",345,82,90],
+    ["pk-cream","奶油粉",330,50,94],
+    ["pk-smoke","烟粉",350,28,87],
+    ["pk-coral","珊瑚粉",12,72,90]
+  ];
+  for(const [id,nm,h,s,l] of PINK_PRESETS){
+    THEMES[id+"-l"]=mkTheme(h,nm+"·浅色",false,s,l);
+    THEMES[id+"-d"]=mkTheme(h,nm+"·深色",true);
+  }
+  THEMES.pink=THEMES["330-l"]; THEMES.dark=THEMES["222-d"]; THEMES.red=THEMES["0-l"];
+})();
+function resolveTheme(id){return THEMES[id]||THEMES.pink;}
+function applyAdminTheme(t){
+  const th=resolveTheme(t), b=document.body;
+  b.classList.remove("theme-dark","theme-red");
+  for(const k in th.vars) b.style.setProperty(k,th.vars[k]);
+  if(th.dark) b.classList.add("theme-dark");
+}
+
+// ===== 链接管理 =====
+function renderLinks(){
+  const box=document.getElementById("links-box");
+  box.innerHTML=SITE.groups.map((g,gi)=>
+    '<div class="grp"><div class="grp-head">'+
+      '<input class="g-icon" value="'+esc(g.icon)+'" data-g="icon" data-i="'+gi+'">'+
+      '<input class="g-title" value="'+esc(g.title)+'" data-g="title" data-i="'+gi+'">'+
+      '<button class="mini" data-g="del" data-i="'+gi+'" title="删除分组">×</button></div>'+
+      '<div class="links">'+g.links.map((l,li)=>
+        '<div class="lnk">'+
+          '<input class="l-icon" value="'+esc(l.icon)+'" data-l="icon" data-g="'+gi+'" data-i="'+li+'">'+
+          '<input class="l-name" value="'+esc(l.name)+'" data-l="name" data-g="'+gi+'" data-i="'+li+'">'+
+          '<input class="l-url" value="'+esc(l.url)+'" data-l="url" data-g="'+gi+'" data-i="'+li+'">'+
+          '<input class="l-desc" value="'+esc(l.desc)+'" data-l="desc" data-g="'+gi+'" data-i="'+li+'">'+
+          '<label class="chk">隐藏 <input type="checkbox" data-l="hidden" data-g="'+gi+'" data-i="'+li+'"'+(l.hidden?"checked":"")+'></label>'+
+          '<label class="chk">置顶 <input type="checkbox" data-l="pinned" data-g="'+gi+'" data-i="'+li+'"'+(l.pinned?"checked":"")+'></label>'+
+          '<button class="mini" data-l="up" data-g="'+gi+'" data-i="'+li+'" title="上移">↑</button>'+
+          '<button class="mini" data-l="down" data-g="'+gi+'" data-i="'+li+'" title="下移">↓</button>'+
+          '<button class="mini" data-l="del" data-g="'+gi+'" data-i="'+li+'" title="删除">×</button>'+
+          '<span class="l-status idle" data-l="status">未检测</span>'+
+        '</div>').join("")+'</div>'+
+      '<button class="add" data-g="addlink" data-i="'+gi+'">+ 加链接</button></div>'
+  ).join("")||'<div class="empty">暂无分组</div>';
+  bindLinks();
+}
+function bindLinks(){
+  document.querySelectorAll("[data-g]").forEach(el=>{
+    el.onclick=()=>{
+      const gi=+el.dataset.i, act=el.dataset.g;
+      if(act==="del"){SITE.groups.splice(gi,1);renderLinks();}
+      else if(act==="addlink"){SITE.groups[gi].links.push({icon:"🔗",name:"",url:"",desc:"",hidden:false,pinned:false});renderLinks();}
+    };
+  });
+  document.querySelectorAll(".g-icon,.g-title").forEach(el=>{
+    const gi=+el.dataset.i;
+    el.oninput=()=>{SITE.groups[gi][el.dataset.g]=el.value;};
+  });
+  document.querySelectorAll("[data-l]").forEach(el=>{
+    const gi=+el.dataset.g, li=+el.dataset.i, f=el.dataset.l;
+    if(f==="status")return;
+    if(f==="up"){el.onclick=()=>{const a=SITE.groups[gi].links;if(li>0){[a[li-1],a[li]]=[a[li],a[li-1]];renderLinks();}};return;}
+    if(f==="down"){el.onclick=()=>{const a=SITE.groups[gi].links;if(li<a.length-1){[a[li+1],a[li]]=[a[li],a[li+1]];renderLinks();}};return;}
+    if(f==="del"){el.onclick=()=>{SITE.groups[gi].links.splice(li,1);renderLinks();};return;}
+    const apply=()=>{const l=SITE.groups[gi].links[li];if(!l)return;l[f]=el.checked!==undefined?el.checked:el.value;};
+    el.oninput=apply; el.onchange=apply;
+  });
+}
+document.getElementById("add-group").onclick=()=>{SITE.groups.push({icon:"📁",title:"新分组",links:[]});renderLinks();};
+
+async function saveLinks(ev){
+  const restore=busy(ev&&ev.currentTarget);
+  try{
+    const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
+    if(data&&data.ok){SITE=data.site;renderLinks();msg("链接配置已保存");}else msg("保存失败："+((data&&data.error)||""));
+  }catch(e){msg(e.message||"保存失败");}
+  restore();
+}
+document.getElementById("save-links").onclick=saveLinks;
+
+function renderProbe(results){
+  let okN=0, allN=0;
+  document.querySelectorAll(".lnk").forEach(row=>{
+    const name=row.querySelector("[data-l=name]"); if(!name)return;
+    const gi=+name.dataset.g, li=+name.dataset.i;
+    const g=SITE.groups[gi]; if(!g)return; const l=g.links[li]; if(!l)return;
+    const res=results[l.id]; const st=row.querySelector("[data-l=status]");
+    if(!res){ if(st){st.className="l-status idle";st.textContent="无结果";} row.style.borderColor=""; return; }
+    allN++;
+    if(res.ok){
+      okN++;
+      if(st){st.className="l-status ok";st.textContent="✅在线 "+(res.code||"")+" · "+(res.ms||0)+"ms";}
+      row.style.borderColor="#b7e6c8";
+    }else{
+      const info=res.code?("HTTP "+res.code):(res.error||"离线");
+      if(st){st.className="l-status bad";st.textContent="❌离线 "+info;}
+      row.style.borderColor="#f3b0b0";
+    }
+  });
+  return [okN, allN];
+}
+document.getElementById("check-links").onclick=async(ev)=>{
+  const restore=busy(ev&&ev.currentTarget,"检测中…");
+  msg("正在检测…");
+  try{
+    await apiFetch("/api/admin/check-links?start=1");
+    for(let i=0;i<25;i++){
+      const {data:d}=await apiFetch("/api/admin/check-links");
+      if(d&&d.ok && !d.busy && d.results && Object.keys(d.results).length){
+        const [okN,allN]=renderProbe(d.results);
+        msg("检测完成："+okN+" 在线 / "+(allN-okN)+" 离线（状态仅后台可见）");
+        restore(); return;
+      }
+      await new Promise(x=>setTimeout(x,1500));
+    }
+    msg("检测超时，请稍后重试");
+  }catch(e){msg(e.message||"检测失败");}
+  restore();
+};
+
+// ===== 外观 =====
+function fillThemeSelect(){
+  const sel=document.getElementById("ap-theme");
+  if(sel.options.length) return;
+  sel.innerHTML=Object.keys(THEMES).filter(id=>THEMES[id]).map(id=>`<option value="${id}">${THEMES[id].name}</option>`).join("");
+}
+function fillAppearance(){
+  document.getElementById("ap-title").value=SITE.title||"";
+  document.getElementById("ap-subtitle").value=SITE.subtitle||"";
+  document.getElementById("ap-announcement").value=SITE.announcement||"";
+  document.getElementById("ap-footer").value=SITE.footer||"";
+  document.getElementById("ap-theme").value=SITE.theme||"pink";
+  document.getElementById("ap-mod-weather").checked=!!SITE.modules.weather;
+  document.getElementById("ap-mod-music").checked=!!SITE.modules.music;
+  document.getElementById("ap-mod-access").checked=!!SITE.modules.access;
+}
+async function saveAppearance(ev){
+  const restore=busy(ev&&ev.currentTarget);
+  SITE.title=document.getElementById("ap-title").value.trim();
+  SITE.subtitle=document.getElementById("ap-subtitle").value.trim();
+  SITE.announcement=document.getElementById("ap-announcement").value.trim();
+  SITE.footer=document.getElementById("ap-footer").value.trim();
+  SITE.theme=document.getElementById("ap-theme").value;
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,access:document.getElementById("ap-mod-access").checked};
+  try{
+    const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
+    if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));
+  }catch(e){msg(e.message||"保存失败");}
+  restore();
+}
+document.getElementById("save-appearance").onclick=saveAppearance;
+
+// ===== 统计 =====
+async function loadStats(){
+  const box=document.getElementById("stats-box");
+  try{
+  const {data:d}=await apiFetch("/api/admin/stats");
+  if(!d||!d.ok){box.innerHTML='<div class="empty">加载失败</div>';return;}
+  const s=d.stats;
+  const top=(s.top||[]).map(x=>'<tr><td>'+esc(x.path)+'</td><td>'+x.count+'</td></tr>').join("")||'<tr><td colspan="2" class="empty">暂无</td></tr>';
+  const recent=(s.recent||[]).slice(0,10).map(e=>'<tr><td>'+esc(e.time)+'</td><td>'+esc(e.path)+'</td><td>'+esc(e.code)+'</td></tr>').join("");
+  const w=s.weather||{}, m=s.music||{}, i=s.indexnow||{};
+  box.innerHTML=
+   '<div class="stat-grid">'+
+    '<div class="stat"><b>'+s.pv+'</b><span>累计访问(PV)</span></div>'+
+    '<div class="stat"><b>'+s.visitors+'</b><span>近期独立 IP</span></div>'+
+    '<div class="stat"><b>'+(w.ok||0)+'/'+(w.calls||0)+'</b><span>天气成功/调用</span></div>'+
+    '<div class="stat"><b>'+(m.ok||0)+'/'+(m.calls||0)+'</b><span>音乐成功/调用</span></div>'+
+   '</div>'+
+   '<b>热门路径</b><table><tr><th>路径</th><th>次数</th></tr>'+top+'</table>'+
+   '<b style="display:block;margin-top:12px">最近访问</b><table><tr><th>时间</th><th>路径</th><th>状态</th></tr>'+recent+'</table>'+
+   '<div class="note" style="margin-top:10px">IndexNow：'+(i.ok==null?"未提交":(i.ok?"已受理":"失败"))+' · '+(i.detail||"")+'</div>';
+  }catch(e){ box.innerHTML='<div class="empty">加载失败：'+esc(e.message||"")+'</div>'; }
+}
+
+// ===== 运维 =====
+async function saveAccount(ev){
+  const restore=busy(ev&&ev.currentTarget);
+  const body={old_password:document.getElementById("op-old").value,username:document.getElementById("op-user").value.trim(),password:document.getElementById("op-pass").value};
+  try{
+    const {data}=await apiFetch("/api/admin/account",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    msg(data&&data.ok?"账号已保存":("失败："+((data&&data.error)||"")));
+    if(data&&data.ok){document.getElementById("op-old").value="";document.getElementById("op-pass").value="";}
+  }catch(e){msg(e.message||"保存失败");}
+  restore();
+}
+document.getElementById("save-account").onclick=saveAccount;
+
+async function submitIndexNow(ev){
+  const el=document.getElementById("in-msg"); const restore=busy(ev&&ev.currentTarget,"提交中…");
+  el.textContent="提交中…";
+  try{
+    const {data}=await apiFetch("/api/admin/indexnow",{method:"POST"});
+    el.textContent=data&&data.ok?("已受理，提交 "+(data.count||0)+" 条 URL"):("提交失败："+((data&&(data.detail||data.error))||""));
+  }catch(e){el.textContent="提交失败："+(e.message||"");}
+  restore();
+}
+document.getElementById("btn-indexnow").onclick=submitIndexNow;
+
+async function loadLogs(){
+  try{
+    const {data}=await apiFetch("/api/admin/logs");
+    document.getElementById("op-logs").textContent=((data&&data.logs)||[]).join("\\n")||"暂无日志";
+  }catch(e){document.getElementById("op-logs").textContent="日志加载失败";}
+}
+
+// ===== 维护 =====
+function renderMt(){
+  document.getElementById("enabled").checked=MT.enabled;
+  const box=document.getElementById("wins");
+  box.innerHTML=MT.windows.length?MT.windows.map((w,i)=>
+    '<div class="win"><label class="chk">启用 <input type="checkbox" data-f="enabled" data-i="'+i+'" '+(w.enabled?"checked":"")+'></label>'+
+    '<input data-f="start" data-i="'+i+'" value="'+(w.start||"")+'" placeholder="2026-12-08 04:00">'+
+    '<span>至</span><input data-f="end" data-i="'+i+'" value="'+(w.end||"")+'" placeholder="2026-12-08 04:30">'+
+    '<button class="mini" data-f="del" data-i="'+i+'">×</button></div>').join("")
+    :'<div class="empty">暂无定时窗口</div>';
+  document.querySelectorAll('[data-f=del]').forEach(b=>b.onclick=()=>{MT.windows.splice(+b.dataset.i,1);renderMt();});
+}
+document.getElementById("add-win").onclick=()=>{MT.windows.push({start:"",end:"",enabled:true});renderMt();};
+async function loadMt(){
+  try{
+    const {data}=await apiFetch("/api/admin/maintain");
+    if(!data||!data.ok)return;
+    MT=data.conf; document.getElementById("clock").textContent="服务器时间 "+data.server_time;
+    document.getElementById("state").className=data.active?"badge on-b":"badge off-b";
+    document.getElementById("state").textContent=data.active?"维护中":"正常";
+    renderMt();
+  }catch(e){}
+}
+async function saveMt(ev){
+  const restore=busy(ev&&ev.currentTarget);
+  document.querySelectorAll(".win").forEach(row=>{
+    const i=+row.querySelector("[data-i]").dataset.i;
+    if(MT.windows[i]){
+      MT.windows[i].enabled=row.querySelector('[data-f=enabled]').checked;
+      MT.windows[i].start=row.querySelector('[data-f=start]').value.trim();
+      MT.windows[i].end=row.querySelector('[data-f=end]').value.trim();
+    }
+  });
+  try{
+    const {data}=await apiFetch("/api/admin/maintain",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(MT)});
+    msg(data&&data.ok?("已保存"+(data.active?"（当前维护中）":"（当前正常）")):("失败："+((data&&data.error)||"")));
+    if(data&&data.ok)loadMt();
+  }catch(e){msg(e.message||"保存失败");}
+  restore();
+}
+document.getElementById("save-mt").onclick=saveMt;
+document.getElementById("logout").onclick=async()=>{try{await apiFetch("/admin/logout",{method:"POST"});}catch(e){}location.href="/admin/maintain";};
+
+async function init(){
+  try{
+    const {data}=await apiFetch("/api/admin/site");
+    if(data&&data.ok){SITE=data.site;}
+  }catch(e){}
+  applyAdminTheme(SITE.theme);
+  fillThemeSelect();
+  renderLinks(); fillAppearance();
+  loadMt(); loadStats(); loadLogs();
+}
+init();
+</script></body></html>"""
+    return page.replace("__BODY_CLS__", body_cls)
+
+
+def _make_server(bind, port, ctx=None):
+    last = None
+    for h in (bind, "0.0.0.0"):
+        try:
+            srv = ThreadingHTTPServer((h, port), Handler)
+            if ctx is not None:
+                srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+            return srv
+        except OSError as e:
+            last = e
+    raise last
+
+
+def main():
+    # systemd 看门狗：后台线程周期喂狗；超时未喂由 systemd 杀掉重启
+    wd_sec = int(os.environ.get("WATCHDOG_SEC", "30"))
+    threading.Thread(target=_watchdog_loop, args=(max(5, wd_sec // 3),), daemon=True).start()
+    threading.Thread(target=_indexnow_worker, daemon=True).start()
+
+    httpd = _make_server(HOST, PORT)
+    print("dashy http on %s:%d" % (HOST, PORT))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    # HTTPS 443：证书/私钥存在才启用；缺失则只跑 HTTP，不影响面板
+    cert = os.environ.get("TLS_CERT", os.path.join(BASE_DIR, "cert", "fullchain.pem"))
+    key = os.environ.get("TLS_KEY", os.path.join(BASE_DIR, "cert", "privkey.pem"))
+    if os.path.exists(cert) and os.path.exists(key):
+        try:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(cert, key)
+            httpsd = _make_server(HOST, 443, ctx)
+            print("dashy https on %s:443" % HOST)
+            threading.Thread(target=httpsd.serve_forever, daemon=True).start()
+        except Exception as e:
+            print("dashy https failed, http only: %r" % (e,))
+    else:
+        print("TLS cert/key missing, https disabled")
+
+    threading.Event().wait()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://629.chenfei.tech/</loc>
+    <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>https://629.chenfei.tech/about</loc>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://629.chenfei.tech/music</loc>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://629.chenfei.tech/list</loc>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://629.chenfei.tech/tracks</loc>
+    <priority>0.5</priority>
+  </url>
+  <url>
+    <loc>https://629.chenfei.tech/jamendo</loc>
+    <priority>0.5</priority>
+  </url>
+</urlset>
