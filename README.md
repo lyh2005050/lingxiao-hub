@@ -69,18 +69,126 @@ python3 serve.py  # 默认监听 80，需要 root；改 PORT=8080 可免 root �
 | `IN_SITE` | `https://example.com` | 站点地址，IndexNow 提交时用 |
 | `IN_HOST` | `example.com` | 对应主机名，需与 `IN_SITE` 一致 |
 
-## 部署为服务
+## 部署
+
+两种方式：一键脚本（推荐），或者手动几步。都假设目标是台 Linux 服务器，
+已经装了 Python 3.8+ 和 systemd。
+
+### 方式一：一键脚本
+
+仓库根目录的 `deploy.sh` 负责上传、装服务、建 `.env`、健康检查。先把 SSH 密钥配好
+（脚本不存密码）：
+
+```bash
+git clone https://github.com/lyh2005050/lingxiao-hub.git
+cd lingxiao-hub
+chmod +x deploy.sh
+
+# 首次部署，最后一个参数是 SSH 端口，省略则用 22
+./deploy.sh root@203.0.113.10 install 22
+
+# 之后改代码，推上去再拉下来，一条命令更新
+./deploy.sh root@203.0.113.10 update
+
+# 出问题先看这两个
+./deploy.sh root@203.0.113.10 status
+./deploy.sh root@203.0.113.10 logs 80
+
+# 卸载服务（文件保留在 /opt/dashy）
+./deploy.sh root@203.0.113.10 uninstall
+```
+
+`install` 会做这些事：建 `/opt/dashy`、上传 8 个运行文件、装
+`dashy.service` 和挂 `.env` 的 drop-in、生成初始 `.env`（`chmod 600`）、
+`daemon-reload` + `enable --now`，最后 curl 一次本机端口确认返回 200。
+
+远端目录和服务名可以改：
+
+```bash
+APP_DIR=/srv/hub SERVICE=nav ./deploy.sh root@203.0.113.10 install
+```
+
+`update` 会先把 `serve.py`、`index.html`、`site.json` 备份成 `.bak-时间戳`
+再覆盖，出问题直接 `mv` 回去重启就行。
+
+### 方式二：手动
 
 ```bash
 sudo mkdir -p /opt/dashy
-sudo cp -r . /opt/dashy/
+sudo cp serve.py index.html maintenance.html site.json robots.txt sitemap.xml \
+        watchdog-check.sh wd-watchdog.py /opt/dashy/
+sudo cp .env.example /opt/dashy/.env
+sudo chmod 600 /opt/dashy/.env
+sudo vim /opt/dashy/.env                  # 至少改 ADMIN_PASS
+
 sudo cp systemd/dashy.service /etc/systemd/system/
+sudo mkdir -p /etc/systemd/system/dashy.service.d
+sudo tee /etc/systemd/system/dashy.service.d/env.conf >/dev/null <<'EOF'
+[Service]
+EnvironmentFile=-/opt/dashy/.env
+EOF
+
 sudo systemctl daemon-reload
 sudo systemctl enable --now dashy
+curl -I http://127.0.0.1/
 ```
 
 `systemd/dashy.service` 里已经接好 `EnvironmentFile=-/opt/dashy/.env`，
-前面那个减号表示文件不存在也不报错。
+前面那个减号表示文件不存在也不报错。注意 `WorkingDirectory` 和 `ExecStart`
+写死了 `/opt/dashy`，换目录要同步改单元文件。
+
+### 端口与权限
+
+默认 `PORT=80`，低于 1024 需要 root，所以服务以 root 跑。不想给 root 就
+在 `.env` 里改 `PORT=8080`，前面挂 nginx 或 CDN 反代。
+
+### HTTPS
+
+证书存在就起 443，不存在只跑 HTTP，面板照常可用。想开的话把证书放成：
+
+```
+/opt/dashy/cert/fullchain.pem
+/opt/dashy/cert/privkey.pem      # chmod 600
+```
+
+重启服务即可。自签证书能跑，但浏览器会警告；正经用建议上 Let's Encrypt，
+手机端在 NAT 后没法走 HTTP-01 的话就用 DNS-01。
+
+### 反向代理参考
+
+nginx 只做 TLS 终结和转发，不碰内容：
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name nav.example.com;
+    ssl_certificate     /etc/letsencrypt/live/nav.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/nav.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;   # SSE 长连接需要
+    }
+}
+```
+
+后端读 `X-Forwarded-For` 取真实 IP，反代别忘了带这个头，否则统计里全是 127.0.0.1。
+
+### 升级与回滚
+
+```bash
+cd lingxiao-hub && git pull
+./deploy.sh root@203.0.113.10 update     # 自动备份成 .bak-时间戳
+
+# 回滚
+ssh root@203.0.113.10
+cd /opt/dashy && cp serve.py.bak-20261209-210136 serve.py
+systemctl restart dashy
+```
 
 ## 关于仓库里没有的东西
 
