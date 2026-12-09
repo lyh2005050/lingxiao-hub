@@ -222,6 +222,28 @@
   .m-body{display:none;border-top:1px solid var(--line);padding:10px 12px;}
   .music.open .m-body{display:block;}
   .m-list{display:flex;flex-direction:column;gap:8px;}
+
+  /* ===== AI 助手 ===== */
+  .ai{margin-bottom:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden;}
+  .ai-head{display:flex;align-items:center;gap:9px;padding:13px 15px;cursor:pointer;user-select:none;}
+  .ai-head .ai-icon{font-size:17px;}
+  .ai-head .ai-title{font-family:var(--font-hand);font-size:15px;font-weight:600;}
+  .ai-head .ai-tag{color:var(--sub);font-size:11px;}
+  .ai-head .arrow{margin-left:auto;color:var(--sub);transition:transform .2s;}
+  .ai.open .ai-head .arrow{transform:rotate(-90deg);}
+  .ai-body{display:none;border-top:1px solid var(--line);padding:12px;}
+  .ai.open .ai-body{display:block;}
+  .ai-log{display:flex;flex-direction:column;gap:10px;max-height:300px;overflow-y:auto;margin-bottom:10px;}
+  .ai-msg{max-width:86%;padding:9px 12px;border-radius:12px;font-size:13.5px;line-height:1.6;white-space:pre-wrap;word-break:break-word;}
+  .ai-msg.user{align-self:flex-end;background:var(--acc);color:#fff;border-bottom-right-radius:4px;}
+  .ai-msg.bot{align-self:flex-start;background:var(--panel2);color:var(--txt);border-bottom-left-radius:4px;}
+  .ai-msg.sys{align-self:center;background:transparent;color:var(--sub);font-size:12px;max-width:100%;text-align:center;}
+  .ai-row{display:flex;gap:8px;}
+  .ai-input{flex:1;min-width:0;background:var(--panel2);border:1px solid var(--line);border-radius:11px;color:var(--txt);padding:10px 12px;font-size:14px;outline:none;font-family:inherit;}
+  .ai-input:focus{border-color:var(--acc);}
+  .ai-send{flex:none;border:none;background:var(--acc);color:#fff;border-radius:11px;padding:0 16px;font-size:14px;cursor:pointer;font-family:inherit;}
+  .ai-send:disabled{opacity:.5;cursor:not-allowed;}
+  .ai-hint{margin-top:8px;color:var(--sub);font-size:11px;line-height:1.5;}
   .m-row{display:flex;align-items:center;gap:11px;padding:9px 8px;border-bottom:1px dashed var(--line);}
   .m-row:last-child{border-bottom:none;}
   .m-cover{flex:none;width:44px;height:44px;border-radius:10px;background:var(--acc-dim);
@@ -289,6 +311,23 @@
   <div id="hourly" class="hourly"></div>
 
   <div id="forecast" class="forecast"></div>
+
+  <section id="ai" class="ai">
+    <div class="ai-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="ai-icon">🤖</span>
+      <span class="ai-title">AI 助手</span>
+      <span class="ai-tag" id="ai-tag">DeepSeek</span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="ai-body">
+      <div class="ai-log" id="ai-log"></div>
+      <div class="ai-row">
+        <input class="ai-input" id="ai-input" type="text" placeholder="问点什么…" maxlength="1200" autocomplete="off">
+        <button class="ai-send" id="ai-send" onclick="aiSend()">发送</button>
+      </div>
+      <div class="ai-hint">对话由后端代理调用 DeepSeek，页面不接触 API key；回答仅供参考。</div>
+    </div>
+  </section>
 
   <main id="boards"></main>
 
@@ -983,6 +1022,51 @@ try{
   es.onmessage=()=>loadSite();
   es.onerror=()=>{};  // 断线由 EventSource 自动重连，轮询兜底
 }catch(e){}
+// ===== AI 助手 =====
+const aiLog = document.getElementById("ai-log");
+const aiInput = document.getElementById("ai-input");
+const aiSendBtn = document.getElementById("ai-send");
+const aiMsgs = [];            // {role, content} 本地对话历史
+let aiBusy = false;
+
+function aiAdd(role, text, cls){
+  const el = document.createElement("div");
+  el.className = "ai-msg " + (cls || role);
+  el.textContent = text;
+  aiLog.appendChild(el);
+  aiLog.scrollTop = aiLog.scrollHeight;
+  return el;
+}
+
+async function aiSend(){
+  if(aiBusy) return;
+  const q = aiInput.value.trim();
+  if(!q) return;
+  aiInput.value = "";
+  aiMsgs.push({role:"user", content:q});
+  aiAdd("user", q);
+  aiBusy = true; aiSendBtn.disabled = true;
+  const typing = aiAdd("bot", "正在思考…", "bot");
+  try{
+    const r = await fetch("/api/ai", {
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({messages:aiMsgs.slice(-12)})
+    });
+    const d = await r.json();
+    typing.remove();
+    if(!d.ok){ aiAdd("sys", d.error || "出错了，请稍后再试"); return; }
+    aiMsgs.push({role:"assistant", content:d.reply});
+    aiAdd("bot", d.reply);
+  }catch(e){
+    typing.remove();
+    aiAdd("sys", "网络异常，请稍后再试");
+  }finally{
+    aiBusy = false; aiSendBtn.disabled = false; aiInput.focus();
+  }
+}
+aiInput.addEventListener("keydown", e=>{ if(e.key === "Enter"){ e.preventDefault(); aiSend(); }});
+
 routeByPath();
 </script>
 </body>

@@ -700,6 +700,20 @@ IN_SITE = os.environ.get("IN_SITE", "https://example.com")
 IN_HOST = os.environ.get("IN_HOST", "example.com")
 IN_ENDPOINT = os.environ.get("IN_ENDPOINT", "https://api.indexnow.org/indexnow")
 IN_TRIGGER_TOKEN = os.environ.get("IN_TRIGGER_TOKEN", "")
+
+# ---- AI 助手（DeepSeek 官方，OpenAI 兼容接口）----
+DS_KEY = os.environ.get("DS_KEY", "")
+DS_HOST = os.environ.get("DS_HOST", "https://api.deepseek.com").rstrip("/")
+DS_MODEL = os.environ.get("DS_MODEL", "deepseek-chat")
+DS_MAX_TOKENS = int(os.environ.get("DS_MAX_TOKENS", "1024"))
+DS_TIMEOUT = int(os.environ.get("DS_TIMEOUT", "25"))
+DS_MAX_MESSAGES = 12          # 单次请求最多带回的历史条数
+DS_MAX_CHARS = 1200           # 单条消息长度上限
+AI_RATE_WINDOW = 60           # 限流窗口秒数
+AI_RATE_MAX = 10              # 窗口内单 IP 最多请求次数
+
+_ai_lock = threading.Lock()
+_ai_hits: dict = {}
 IN_URLS = [IN_SITE + p for p in ("/", "/about", "/music", "/list", "/tracks", "/jamendo")]
 
 _in_lock = threading.Lock()
@@ -731,6 +745,41 @@ def indexnow_submit():
         return {"ok": False, "code": e.code, "detail": e.read(200).decode("utf-8", "ignore")[:200]}
     except Exception as e:
         return {"ok": False, "error": type(e).__name__, "detail": str(e)[:200]}
+
+
+def _ds_chat(messages):
+    """转发到 DeepSeek 官方 chat/completions。返回 (结果dict, 状态码, 错误说明)。"""
+    if not DS_KEY:
+        return None, 503, "未配置 AI 接口（DS_KEY 为空）"
+    payload = {
+        "model": DS_MODEL,
+        "messages": messages,
+        "max_tokens": DS_MAX_TOKENS,
+        "temperature": 0.7,
+        "stream": False,
+    }
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        DS_HOST + "/chat/completions", data=data, method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Authorization": "Bearer " + DS_KEY,
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=DS_TIMEOUT) as r:
+            body = json.loads(r.read().decode("utf-8", "ignore"))
+        choice = (body.get("choices") or [{}])[0]
+        content = str((choice.get("message") or {}).get("content") or "").strip()
+        if not content:
+            return None, 502, "上游未返回内容"
+        return {"ok": True, "reply": content, "model": DS_MODEL}, 200, None
+    except urllib.error.HTTPError as e:
+        detail = e.read(300).decode("utf-8", "ignore")[:160]
+        return None, e.code if e.code in (401, 402, 429) else 502, "上游返回：%s" % detail
+    except Exception as e:
+        return None, 502, "上游请求失败：%s" % type(e).__name__
 
 
 def _indexnow_worker():
@@ -1253,9 +1302,53 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return None
 
+    def _handle_ai(self):
+        """公开的 AI 对话代理：限长、限条数、按 IP 限流，key 不回传前端。"""
+        if not DS_KEY:
+            self._send_json(503, {"ok": False, "error": "AI 接口未配置：DS_KEY 为空"})
+            return
+        ip = self._client_ip()
+        now = time.time()
+        with _ai_lock:
+            hits = [t for t in _ai_hits.get(ip, []) if now - t < AI_RATE_WINDOW]
+            if len(hits) >= AI_RATE_MAX:
+                self._send_json(429, {"ok": False, "error": "请求太频繁，请稍后再试"})
+                return
+            hits.append(now)
+            _ai_hits[ip] = hits
+        data = self._read_json()
+        if data is None:
+            self._send_json(400, {"ok": False, "error": "请求格式错误"})
+            return
+        raw_msgs = data.get("messages")
+        if not isinstance(raw_msgs, list) or not raw_msgs:
+            self._send_json(400, {"ok": False, "error": "messages 不能为空"})
+            return
+        messages = []
+        for m in raw_msgs[-DS_MAX_MESSAGES:]:
+            if not isinstance(m, dict):
+                continue
+            role = str(m.get("role", ""))
+            if role not in ("system", "user", "assistant"):
+                continue
+            content = str(m.get("content", "")).strip()[:DS_MAX_CHARS]
+            if content:
+                messages.append({"role": role, "content": content})
+        if not messages:
+            self._send_json(400, {"ok": False, "error": "没有有效消息"})
+            return
+        res, code, err = _ds_chat(messages)
+        if err:
+            self._send_json(code, {"ok": False, "error": err})
+            return
+        self._send_json(200, res)
+
     def do_POST(self):
         path = urlparse(self.path).path
         q = urllib.parse.parse_qs(urlparse(self.path).query)
+        if path == "/api/ai":
+            self._handle_ai()
+            return
         if path == "/admin/login":
             self._handle_login()
             return
