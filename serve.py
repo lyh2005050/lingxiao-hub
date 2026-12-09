@@ -7,6 +7,7 @@ DIY Dashy 静态导航 · 零依赖后端（仅 Python 标准库）
 import gzip
 import hashlib
 import json
+import math
 import queue
 import mimetypes
 import os
@@ -274,7 +275,7 @@ def _default_site():
         "footer": "改链接：在后台「链接管理」里增删改；天气数据由本机后端代理获取。",
         "announcement": "",
         "theme": "pink",
-        "modules": {"weather": True, "music": True, "access": True},
+        "modules": {"weather": True, "music": True, "access": True, "earthquake": True},
         "groups": [
             {"id": "g1", "icon": "📡", "title": "无线电 / SDR", "links": [
                 {"id": "l1", "icon": "📡", "name": "just Jakob WebSDR", "url": "https://sdr2.justjakob.de/", "desc": "德国公开短波接收", "hidden": False, "pinned": False},
@@ -322,7 +323,7 @@ def _load_site():
                     site[k] = str(data[k])
             mods = data.get("modules")
             if isinstance(mods, dict):
-                for k in ("weather", "music", "access"):
+                for k in ("weather", "music", "access", "earthquake"):
                     site["modules"][k] = bool(mods.get(k, True))
             if isinstance(data.get("groups"), list):
                 site["groups"] = data["groups"]
@@ -381,7 +382,7 @@ def _clean_site(data):
     out["theme"] = theme if re.fullmatch(r"[A-Za-z0-9\-]{1,32}", theme) else "pink"
     mods = data.get("modules")
     if isinstance(mods, dict):
-        for k in ("weather", "music", "access"):
+        for k in ("weather", "music", "access", "earthquake"):
             out["modules"][k] = bool(mods.get(k, True))
     groups = []
     for g in data.get("groups", []) or []:
@@ -426,6 +427,18 @@ QW_HOST = os.environ.get("QW_HOST", "devapi.qweather.com")
 QW_LOC = os.environ.get("QW_LOC", "111.7012,40.7925")  # 经度,纬度（呼和浩特赛罕区）
 QW_CACHE_TTL = int(os.environ.get("QW_CACHE_TTL", "120"))  # 成功结果缓存秒数，窗口内不回源和风
 OM_AIR_HOST = os.environ.get("OM_AIR_HOST", "air-quality-api.open-meteo.com")  # 免 key 空气质量源
+
+# ---- 地震目录（中国地震台网官方静态目录，免 key）----
+EQ_HOST = os.environ.get("EQ_HOST", "https://www.ceic.ac.cn")
+EQ_PATH = os.environ.get("EQ_PATH", "/data/data.json")
+EQ_CACHE_TTL = int(os.environ.get("EQ_CACHE_TTL", "300"))  # 目录刷新不频繁，5 分钟缓存
+EQ_LIMIT = int(os.environ.get("EQ_LIMIT", "10"))            # 前端展示条数
+EQ_MIN_MAG = float(os.environ.get("EQ_MIN_MAG", "0"))        # 最小震级过滤
+EQ_LOC = os.environ.get("EQ_LOC", "111.70,40.79")            # 呼和浩特赛罕区，用于估算震中距
+
+_eq_lock = threading.Lock()
+_eq_cache = {"data": None, "ts": 0}
+_eq_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
 
 _qw_lock = threading.Lock()
 _qw_cache = {}  # loc("lon,lat") -> {"data":..., "ts":...}，按坐标分别缓存
@@ -687,6 +700,82 @@ def get_weather(loc=None):
                 _filter_alerts(out)
                 return out
             raise
+
+
+def _haversine_km(lon1, lat1, lon2, lat2):
+    """两点大圆距离（公里）；坐标非法返回 None。"""
+    try:
+        lon1, lat1, lon2, lat2 = map(math.radians,
+                                     (float(lon1), float(lat1), float(lon2), float(lat2)))
+        dlon, dlat = lon2 - lon1, lat2 - lat1
+        a = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+        return 6371 * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+    except Exception:
+        return None
+
+
+def _eq_fetch():
+    """回源中国地震台网官方目录并规整为前端结构，按时间倒序截取 EQ_LIMIT。"""
+    req = urllib.request.Request(EQ_HOST + EQ_PATH, headers={"User-Agent": "dashy/1.0"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        raw = r.read()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, list):
+        raise RuntimeError("eq catalog not a list")
+    try:
+        clon, clat = EQ_LOC.split(",")[:2]
+        clon, clat = float(clon), float(clat)
+    except Exception:
+        clon, clat = 111.70, 40.79
+    events = []
+    for x in data:
+        if not isinstance(x, dict):
+            continue
+        try:
+            mag = float(x.get("magnitude", 0))
+            if mag < EQ_MIN_MAG:
+                continue
+            lon, lat = float(x.get("longitude")), float(x.get("latitude"))
+            depth = x.get("depth")
+            dist = _haversine_km(clon, clat, lon, lat)
+            events.append({
+                "id": str(x.get("id") or ""),
+                "time": str(x.get("time") or ""),
+                "loc": str(x.get("location") or "未知区域"),
+                "mag": mag,
+                "depth": depth,
+                "lat": round(lat, 3), "lon": round(lon, 3),
+                "dist_km": round(dist) if dist is not None else None,
+            })
+        except Exception:
+            continue
+    events.sort(key=lambda e: e["time"], reverse=True)
+    return events[:EQ_LIMIT]
+
+
+def get_earthquakes():
+    """带缓存与失败兜底：窗口内复用成功结果；回源失败时返回上次成功数据。"""
+    now = time.time()
+    with _eq_lock:
+        ent = _eq_cache
+        if ent["data"] and now - ent["ts"] < EQ_CACHE_TTL:
+            return {"ok": True, "source": "cache", "events": ent["data"]}
+        _eq_stat["calls"] += 1
+        try:
+            events = _eq_fetch()
+            ent["data"], ent["ts"] = events, now
+            _eq_stat["ok"] += 1
+            _eq_stat["last_err"] = None
+            return {"ok": True, "source": "upstream", "events": events}
+        except Exception as e:
+            _eq_stat["fail"] += 1
+            _eq_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+            _eq_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            if ent["data"]:
+                return {"ok": True, "source": "fallback", "events": ent["data"]}
+            return {"ok": False, "error": "地震目录暂不可用", "events": []}
 
 
 # ---- Jamendo 独立音乐：只读代理（CC 授权曲库）；client_id 留空时返回待配置占位 ----
@@ -1070,6 +1159,7 @@ class Handler(BaseHTTPRequestHandler):
             "top": [{"path": p, "count": c} for p, c in top],
             "weather": dict(_qw_stat),
             "music": dict(_jm_stat),
+            "eq": dict(_eq_stat),
             "indexnow": dict(_in_last),
         }
 
@@ -1187,6 +1277,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/weather/stats":
             with _qw_lock:
                 self._send_json(200, dict(_qw_stat))
+            return
+        if path == "/api/eq":
+            try:
+                self._send_json(200, get_earthquakes())
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "upstream"})
+            return
+        if path == "/api/eq/stats":
+            with _eq_lock:
+                self._send_json(200, dict(_eq_stat))
             return
         if path == "/api/music":
             q = urllib.parse.parse_qs(urlparse(self.path).query)
@@ -1602,6 +1702,7 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
       <label class="chk"><input type="checkbox" id="ap-mod-weather"> 天气</label>
       <label class="chk"><input type="checkbox" id="ap-mod-music"> 音乐</label>
       <label class="chk"><input type="checkbox" id="ap-mod-access"> 最近访问</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-eq"> 地震目录</label>
     </label>
     <div class="bar"><button class="act" id="save-appearance">保存外观</button></div>
   </div>
@@ -1853,6 +1954,7 @@ function fillAppearance(){
   document.getElementById("ap-mod-weather").checked=!!SITE.modules.weather;
   document.getElementById("ap-mod-music").checked=!!SITE.modules.music;
   document.getElementById("ap-mod-access").checked=!!SITE.modules.access;
+  document.getElementById("ap-mod-eq").checked=!!SITE.modules.earthquake;
 }
 async function saveAppearance(ev){
   const restore=busy(ev&&ev.currentTarget);
@@ -1861,7 +1963,7 @@ async function saveAppearance(ev){
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
   SITE.theme=document.getElementById("ap-theme").value;
-  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,access:document.getElementById("ap-mod-access").checked};
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,access:document.getElementById("ap-mod-access").checked,earthquake:document.getElementById("ap-mod-eq").checked};
   try{
     const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
     if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));

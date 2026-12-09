@@ -239,6 +239,27 @@
   .m-btn:hover{border-color:var(--acc);}
   .m-empty{color:var(--sub);font-size:12px;padding:10px 4px;}
   .m-src{margin-top:8px;color:var(--sub);font-size:11px;}
+
+  /* ====== 地震目录 ====== */
+  .eq{margin-bottom:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden;}
+  .eq-head{display:flex;align-items:center;gap:9px;padding:13px 15px;cursor:pointer;user-select:none;}
+  .eq-head .eq-icon{font-size:17px;}
+  .eq-head .eq-title{font-family:var(--font-hand);font-size:15px;font-weight:600;}
+  .eq-head .eq-count{color:var(--sub);font-size:12px;margin-left:2px;}
+  .eq-head .arrow{margin-left:auto;color:var(--sub);transition:transform .2s;}
+  .eq.open .eq-head .arrow{transform:rotate(-90deg);}
+  .eq-body{display:none;border-top:1px solid var(--line);padding:10px 12px;}
+  .eq.open .eq-body{display:block;}
+  .eq-list{display:flex;flex-direction:column;gap:8px;}
+  .eq-item{display:flex;align-items:center;gap:11px;padding:8px;border-bottom:1px dashed var(--line);}
+  .eq-item:last-child{border-bottom:none;}
+  .eq-mag{flex:none;width:46px;text-align:center;font-weight:700;font-size:14px;border-radius:9px;padding:7px 4px;background:var(--panel2);color:var(--txt);}
+  .eq-mag.m3{background:var(--acc-dim);color:var(--acc);}
+  .eq-mag.m4{background:rgba(217,67,58,.18);color:#ff6b62;}
+  .eq-main{min-width:0;flex:1;}
+  .eq-loc{font-family:var(--font-hand);font-size:14px;font-weight:600;}
+  .eq-meta{font-size:12px;color:var(--sub);margin-top:2px;}
+  .eq-src{margin-top:8px;color:var(--sub);font-size:11px;}
   .about-body{display:flex;flex-direction:column;gap:9px;font-size:13px;color:var(--sub);line-height:1.7;}
   .about-body p{margin:0;}
   .about-body b{color:var(--txt);}
@@ -294,6 +315,19 @@
   <main id="boards"></main>
 
   <div class="empty" id="empty">没有匹配的链接</div>
+
+  <section id="eq" class="eq open">
+    <div class="eq-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="eq-icon">🌐</span>
+      <span class="eq-title">最新地震 · 中国地震台网</span>
+      <span class="eq-count" id="eq-count"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="eq-body">
+      <div class="eq-list" id="eq-list"></div>
+      <div class="eq-src">数据来自中国地震台网中心官方目录（已发生地震目录，非实时抢跑预警）；震级、深度、位置以台网正式测定为准。</div>
+    </div>
+  </section>
 
   <section id="music" class="music open">
     <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
@@ -407,7 +441,7 @@ const FALLBACK_SECTIONS = [
 // ====== 配置结束 ======
 
 let SECTIONS = JSON.parse(JSON.stringify(FALLBACK_SECTIONS));
-let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,access:true},groups:[]};
+let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,access:true,earthquake:true},groups:[]};
 
 // ====== 主题配色库（200+ 浅/深色系，按色相生成；粉色细分多款）======
 const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
@@ -546,6 +580,7 @@ function applySite(conf){
   const w = document.getElementById("weather"); if(w) w.style.display = mods.weather === false ? "none" : "";
   const m = document.getElementById("music"); if(m) m.style.display = mods.music === false ? "none" : "";
   const a = document.getElementById("access"); if(a) a.style.display = mods.access === false ? "none" : "";
+  const e = document.getElementById("eq"); if(e) e.style.display = mods.earthquake === false ? "none" : "";
   if(Array.isArray(conf.groups) && conf.groups.length){
     SECTIONS = conf.groups.map(g => ({
       icon: g.icon || "📁", title: g.title || "",
@@ -931,6 +966,46 @@ audioPlayer.addEventListener("ended", function(){
 });
 loadMusic();
 setInterval(loadMusic, MUSIC_INTERVAL);
+
+// ====== 地震目录（中国地震台网）======
+function magClass(mag){
+  if(mag >= 4) return "m4";
+  if(mag >= 3) return "m3";
+  return "";
+}
+function renderEq(d){
+  const box=document.getElementById("eq-list");
+  const cnt=document.getElementById("eq-count");
+  if(!box) return;
+  if(!d || !d.ok){
+    box.innerHTML='<div class="m-empty">地震目录暂不可用</div>';
+    if(cnt) cnt.textContent="";
+    return;
+  }
+  const evs=d.events||[];
+  if(cnt) cnt.textContent="共 "+evs.length+" 条";
+  if(!evs.length){ box.innerHTML='<div class="m-empty">近期暂无记录</div>'; return; }
+  box.innerHTML=evs.map(function(e){
+    const depth=(e.depth==null?"—":e.depth+"km");
+    const dist=(e.dist_km!=null?" · 距呼和浩特约 "+e.dist_km+"km":"");
+    const meta=(e.time||"")+" · 深 "+depth+dist;
+    const mag=(typeof e.mag==="number"?e.mag.toFixed(1):e.mag);
+    return '<div class="eq-item">'+
+      '<span class="eq-mag '+magClass(e.mag)+'">'+esc(mag)+'</span>'+
+      '<div class="eq-main"><div class="eq-loc">'+esc(e.loc||"未知区域")+'</div>'+
+      '<div class="eq-meta">'+esc(meta)+'</div></div>'+
+    '</div>';
+  }).join("");
+}
+async function loadEq(){
+  try{
+    const r=await fetch("/api/eq");
+    if(!r.ok) throw new Error("http "+r.status);
+    renderEq(await r.json());
+  }catch(e){ renderEq({ok:false}); }
+}
+loadEq();
+setInterval(loadEq, 5*60*1000);
 
 // ====== 节日皮肤：跨年夜 / 春节自动换红 ======
 // 春节表：公历年 -> { eve: 除夕 MM-DD, day1: 正月初一 MM-DD }
