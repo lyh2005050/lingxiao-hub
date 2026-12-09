@@ -95,6 +95,10 @@
 
   footer.foot{margin-top:40px;padding-top:16px;border-top:1px solid var(--line);color:var(--sub);font-size:12px;}
   footer.foot code{background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:1px 6px;}
+  footer.foot .credit{margin-top:6px;line-height:1.9;}
+  footer.foot .credit a{color:var(--sub);text-decoration:none;border-bottom:1px dotted var(--line);}
+  footer.foot .credit a:hover{color:var(--acc);border-bottom-color:var(--acc);}
+  footer.foot .sep{margin:0 7px;color:var(--line);}
   footer.foot .beian{margin-top:8px;}
   footer.foot .beian a{color:var(--sub);text-decoration:none;}
   footer.foot .beian a:hover{color:var(--acc);}
@@ -330,9 +334,21 @@
 
   <footer class="foot">
     链接分组在「🛠️ 维护后台 · 链接管理」中维护；天气数据由本机后端代理获取。
+    <div class="credit">
+      © 2026 <a href="https://github.com/lyh2005050" target="_blank" rel="noopener noreferrer">lyh2005050</a>
+      <span class="sep">·</span>凌霄中枢
+      <span class="sep">·</span>部分权利保留
+    </div>
+    <div class="credit">
+      本站源代码以
+      <a href="https://github.com/lyh2005050/lingxiao-hub/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache License 2.0</a>
+      授权，可商用、修改与再分发
+      <span class="sep">·</span>
+      <a href="https://github.com/lyh2005050/lingxiao-hub" target="_blank" rel="noopener noreferrer">项目源码</a>
+    </div>
     <div class="beian">
       <a href="/admin/maintain">🛠️ 维护后台</a>
-      <span style="margin:0 8px;color:var(--line)">·</span>
+      <span class="sep">·</span>
       <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">桂ICP备2025060626号-1</a>
     </div>
   </footer>
