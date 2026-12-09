@@ -702,6 +702,8 @@ IN_ENDPOINT = os.environ.get("IN_ENDPOINT", "https://api.indexnow.org/indexnow")
 IN_TRIGGER_TOKEN = os.environ.get("IN_TRIGGER_TOKEN", "")
 
 # ---- AI 助手（DeepSeek 官方，OpenAI 兼容接口）----
+# AI_ENABLED=false 时前端不显示入口、/api/ai 直接返回停用；代码保留以便随时恢复。
+AI_ENABLED = os.environ.get("AI_ENABLED", "false").lower() in ("1", "true", "yes", "on")
 DS_KEY = os.environ.get("DS_KEY", "")
 DS_HOST = os.environ.get("DS_HOST", "https://api.deepseek.com").rstrip("/")
 DS_MODEL = os.environ.get("DS_MODEL", "deepseek-chat")
@@ -1304,6 +1306,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_ai(self):
         """公开的 AI 对话代理：限长、限条数、按 IP 限流，key 不回传前端。"""
+        if not AI_ENABLED:
+            self._send_json(503, {"ok": False, "error": "AI 助手已停用"})
+            return
         if not DS_KEY:
             self._send_json(503, {"ok": False, "error": "AI 接口未配置：DS_KEY 为空"})
             return
