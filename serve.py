@@ -204,7 +204,7 @@ def _parse_bj_dt(s):
 
 
 def _default_mt_conf():
-    return {"enabled": False, "windows": [], "updated_at": "", "ai_enabled": False}
+    return {"enabled": False, "windows": [], "updated_at": ""}
 
 
 def _load_mt_conf():
@@ -227,7 +227,6 @@ def _load_mt_conf():
                         })
                 conf["windows"] = clean
             conf["updated_at"] = str(data.get("updated_at") or "")
-            conf["ai_enabled"] = bool(data.get("ai_enabled", False))
     except FileNotFoundError:
         _save_mt_conf(conf)
     except Exception:
@@ -1430,22 +1429,6 @@ IN_HOST = os.environ.get("IN_HOST", "example.com")
 IN_ENDPOINT = os.environ.get("IN_ENDPOINT", "https://api.indexnow.org/indexnow")
 IN_TRIGGER_TOKEN = os.environ.get("IN_TRIGGER_TOKEN", "")
 
-# ---- AI 助手（智谱 GLM，OpenAI 兼容接口）----
-# 启用开关由后台维护配置 ai_enabled 控制（默认关闭），此处只保留上游连接参数。
-DS_KEY = os.environ.get("DS_KEY", "")
-DS_HOST = os.environ.get("DS_HOST", "https://open.bigmodel.cn/api/paas/v4").rstrip("/")
-DS_MODEL = os.environ.get("DS_MODEL", "glm-4.7")
-DS_MAX_TOKENS = int(os.environ.get("DS_MAX_TOKENS", "512"))
-DS_TIMEOUT = int(os.environ.get("DS_TIMEOUT", "25"))
-DS_MAX_MESSAGES = 12          # 单次请求最多带回的历史条数
-DS_MAX_CHARS = 1200           # 单条消息长度上限
-# 智谱可退避重试的错误码：1302 限流、1305 访问量过大；1113 余额不足、1000 鉴权、1211 模型不存在不重试
-_RETRYABLE_CODES = {"1302", "1305"}
-AI_RATE_WINDOW = 60           # 限流窗口秒数
-AI_RATE_MAX = 10              # 窗口内单 IP 最多请求次数
-
-_ai_lock = threading.Lock()
-_ai_hits: dict = {}
 IN_URLS = [IN_SITE + p for p in ("/", "/about", "/music", "/list", "/tracks", "/jamendo")]
 
 _in_lock = threading.Lock()
@@ -1478,58 +1461,6 @@ def indexnow_submit():
     except Exception as e:
         return {"ok": False, "error": type(e).__name__, "detail": str(e)[:200]}
 
-
-def _ds_chat(messages):
-    """转发到智谱 GLM chat/completions。返回 (结果dict, 状态码, 错误说明)。"""
-    if not DS_KEY:
-        return None, 503, "未配置 AI 接口（DS_KEY 为空）"
-    payload = {
-        "model": DS_MODEL,
-        "messages": messages,
-        "max_tokens": DS_MAX_TOKENS,
-        "temperature": 0.7,
-        "stream": False,
-    }
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    # 限流类错误退避重试：0s → 3s → 5s；余额/鉴权/模型不存在不重试
-    delays = [0, 3, 5]
-    last_code, last_detail, last_err = 502, "上游请求失败", ""
-    for attempt, delay in enumerate(delays):
-        if delay:
-            time.sleep(delay)
-        req = urllib.request.Request(
-            DS_HOST + "/chat/completions", data=data, method="POST",
-            headers={
-                "Content-Type": "application/json; charset=utf-8",
-                "Authorization": "Bearer " + DS_KEY,
-                "Accept": "application/json",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=DS_TIMEOUT) as r:
-                body = json.loads(r.read().decode("utf-8", "ignore"))
-            choice = (body.get("choices") or [{}])[0]
-            content = str((choice.get("message") or {}).get("content") or "").strip()
-            if not content:
-                return None, 502, "上游未返回内容"
-            return {"ok": True, "reply": content, "model": DS_MODEL}, 200, None
-        except urllib.error.HTTPError as e:
-            detail = e.read(300).decode("utf-8", "ignore")[:160]
-            err_code = ""
-            try:
-                err_body = json.loads(detail)
-                err_code = str(err_body.get("error", {}).get("code", ""))
-            except Exception:
-                pass
-            last_code, last_detail, last_err = e.code, detail, err_code
-            # 仅 429 且限流类错误码才退避重试，其余直接返回
-            if not (e.code == 429 and err_code in _RETRYABLE_CODES and attempt < len(delays) - 1):
-                code = e.code if e.code in (401, 402, 429) else 502
-                return None, code, "上游返回：%s" % detail
-        except Exception as e:
-            return None, 502, "上游请求失败：%s" % type(e).__name__
-    # 重试耗尽仍被限流
-    return None, 429, "AI 繁忙，请稍后再试"
 
 
 def _indexnow_worker():
@@ -2106,60 +2037,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return None
 
-    def _handle_ai(self, conf):
-        """后台会话内的 AI 对话代理：限长、限条数、按 IP 限流，key 不回传前端。"""
-        if not conf.get("ai_enabled"):
-            self._send_json(503, {"ok": False, "error": "AI 助手已停用"})
-            return
-        if not DS_KEY:
-            self._send_json(503, {"ok": False, "error": "AI 接口未配置：DS_KEY 为空"})
-            return
-        ip = self._client_ip()
-        now = time.time()
-        with _ai_lock:
-            hits = [t for t in _ai_hits.get(ip, []) if now - t < AI_RATE_WINDOW]
-            if len(hits) >= AI_RATE_MAX:
-                self._send_json(429, {"ok": False, "error": "请求太频繁，请稍后再试"})
-                return
-            hits.append(now)
-            _ai_hits[ip] = hits
-        data = self._read_json()
-        if data is None:
-            self._send_json(400, {"ok": False, "error": "请求格式错误"})
-            return
-        raw_msgs = data.get("messages")
-        if not isinstance(raw_msgs, list) or not raw_msgs:
-            self._send_json(400, {"ok": False, "error": "messages 不能为空"})
-            return
-        messages = []
-        for m in raw_msgs[-DS_MAX_MESSAGES:]:
-            if not isinstance(m, dict):
-                continue
-            role = str(m.get("role", ""))
-            if role not in ("system", "user", "assistant"):
-                continue
-            content = str(m.get("content", "")).strip()[:DS_MAX_CHARS]
-            if content:
-                messages.append({"role": role, "content": content})
-        if not messages:
-            self._send_json(400, {"ok": False, "error": "没有有效消息"})
-            return
-        res, code, err = _ds_chat(messages)
-        if err:
-            self._send_json(code, {"ok": False, "error": err})
-            return
-        self._send_json(200, res)
-
     def do_POST(self):
         path = urlparse(self.path).path
         q = urllib.parse.parse_qs(urlparse(self.path).query)
-        if path == "/api/ai":
-            ok, conf = self._mt_auth(q)
-            if not ok:
-                self._send_json(403, {"ok": False, "error": "forbidden"})
-                return
-            self._handle_ai(conf)
-            return
         if path == "/admin/login":
             self._handle_login()
             return
@@ -2190,7 +2070,6 @@ class Handler(BaseHTTPRequestHandler):
                     "enabled": bool(w.get("enabled", True)),
                 })
             conf["enabled"] = bool(data.get("enabled", False))
-            conf["ai_enabled"] = bool(data.get("ai_enabled", False))
             conf["windows"] = wins
             with _mt_lock:
                 _save_mt_conf(conf)
@@ -2366,13 +2245,6 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
 .log{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--sub);white-space:pre-wrap}
 .win{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;border-bottom:1px dashed var(--line)}
 .win input[data-f=start],.win input[data-f=end]{width:150px}
-.ai-log{display:flex;flex-direction:column;gap:10px;max-height:280px;overflow-y:auto;margin:10px 0}
-.ai-msg{max-width:86%;padding:9px 12px;border-radius:12px;font-size:13px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
-.ai-msg.user{align-self:flex-end;background:var(--acc);color:#fff;border-bottom-right-radius:4px}
-.ai-msg.bot{align-self:flex-start;background:var(--panel2);color:var(--txt);border-bottom-left-radius:4px}
-.ai-msg.sys{align-self:center;background:transparent;color:var(--sub);font-size:12px;max-width:100%;text-align:center}
-.ai-row{display:flex;gap:8px}
-.ai-input{flex:1;min-width:0}
 </style></head><body class="__BODY_CLS__"><div class="wrap">
 <h1>🛠️ 站点后台</h1>
 <div class="note">登录会话 12 小时有效；改动保存后即时生效。</div>
@@ -2442,16 +2314,6 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
   <div class="card"><b>定时维护窗口（北京时间）</b>
     <div id="wins"></div>
     <button class="add" id="add-win">+ 添加窗口</button>
-  </div>
-  <div class="card">
-    <b>AI 助手</b>
-    <label class="row"><input type="checkbox" id="ai-enabled"> 启用 AI 助手（点下方“保存维护配置”后生效）</label>
-    <div class="ai-log" id="ai-log"></div>
-    <div class="ai-row">
-      <input class="ai-input" id="ai-input" type="text" placeholder="问点什么…" maxlength="1200" autocomplete="off">
-      <button class="act" id="ai-send">发送</button>
-    </div>
-    <div class="note" style="margin-top:8px">仅后台会话可用，页面不接触 API key；回答仅供参考。</div>
   </div>
   <div class="bar"><button class="act" id="save-mt">保存维护配置</button>
   <button class="ghost" id="logout">退出登录</button></div>
@@ -2742,7 +2604,6 @@ async function loadLogs(){
 // ===== 维护 =====
 function renderMt(){
   document.getElementById("enabled").checked=MT.enabled;
-  document.getElementById("ai-enabled").checked=!!MT.ai_enabled;
   const box=document.getElementById("wins");
   box.innerHTML=MT.windows.length?MT.windows.map((w,i)=>
     '<div class="win"><label class="chk">启用 <input type="checkbox" data-f="enabled" data-i="'+i+'" '+(w.enabled?"checked":"")+'></label>'+
@@ -2773,7 +2634,6 @@ async function saveMt(ev){
       MT.windows[i].end=row.querySelector('[data-f=end]').value.trim();
     }
   });
-  MT.ai_enabled=document.getElementById("ai-enabled").checked;
   try{
     const {data}=await apiFetch("/api/admin/maintain",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(MT)});
     msg(data&&data.ok?("已保存"+(data.active?"（当前维护中）":"（当前正常）")):("失败："+((data&&data.error)||"")));
@@ -2783,42 +2643,6 @@ async function saveMt(ev){
 }
 document.getElementById("save-mt").onclick=saveMt;
 document.getElementById("logout").onclick=async()=>{try{await apiFetch("/admin/logout",{method:"POST"});}catch(e){}location.href="/admin/maintain";};
-
-// ===== 后台 AI 助手 =====
-const aiMsgs=[]; let aiBusy=false;
-function aiAdd(role,text,cls){
-  const el=document.createElement("div");
-  el.className="ai-msg "+(cls||role);
-  el.textContent=text;
-  const box=document.getElementById("ai-log");
-  box.appendChild(el); box.scrollTop=box.scrollHeight;
-  return el;
-}
-async function aiSend(){
-  if(aiBusy)return;
-  const input=document.getElementById("ai-input");
-  const q=input.value.trim();
-  if(!q)return;
-  input.value="";
-  aiMsgs.push({role:"user",content:q});
-  aiAdd("user",q);
-  aiBusy=true; document.getElementById("ai-send").disabled=true;
-  const typing=aiAdd("bot","正在思考…","bot");
-  try{
-    const {status,data}=await apiFetch("/api/ai",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:aiMsgs.slice(-12)})});
-    typing.remove();
-    if(!data||!data.ok){aiAdd("sys",(data&&data.error)||("出错了（HTTP "+status+"）"));return;}
-    aiMsgs.push({role:"assistant",content:data.reply});
-    aiAdd("bot",data.reply);
-  }catch(e){
-    typing.remove();
-    aiAdd("sys","网络异常，请稍后再试");
-  }finally{
-    aiBusy=false; document.getElementById("ai-send").disabled=false; input.focus();
-  }
-}
-document.getElementById("ai-input").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();aiSend();}});
-document.getElementById("ai-send").onclick=aiSend;
 
 async function init(){
   try{
