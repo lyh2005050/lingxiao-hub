@@ -50,6 +50,41 @@ ADMIN_PASS = os.environ.get("ADMIN_PASS", "admin")
 SITE_CONF = os.path.join(BASE_DIR, "site.json")
 ADMIN_CONF = os.path.join(BASE_DIR, "admin.json")
 ADMIN_LOG = os.path.join(BASE_DIR, "admin.log")
+
+# 静态资源对外白名单：只允许这些扩展名直接被 HTTP 读取；其余（配置/源码/日志/凭据）一律 404
+_PUBLIC_EXT = {
+    ".html", ".htm", ".css", ".js", ".mjs",
+    ".woff", ".woff2", ".ttf", ".otf",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico",
+    ".txt", ".xml", ".webmanifest",
+}
+# 即便扩展名在白名单内，这些敏感文件名/目录也禁止对外
+_SENSITIVE_BASENAMES = {
+    ".env", ".gitignore", ".dockerignore",
+    "admin.json", "site.json", "maintain.json",
+    "nodes.json", "kiwi.json", "domains.json",
+    "access.log", "admin.log",
+}
+_SENSITIVE_SUFFIX = (
+    ".py", ".pyc", ".pyo", ".pem", ".key", ".crt", ".cer", ".p12",
+    ".sqlite", ".sqlite3", ".db", ".tmp", ".sh", ".log", ".md",
+    ".service", ".bak", ".old",
+)
+_SENSITIVE_DIR_PARTS = ("__pycache__", ".git", ".svn", ".env")
+
+
+def _is_public_static(target):
+    rel = os.path.relpath(target, BASE_DIR)
+    if any(part in _SENSITIVE_DIR_PARTS for part in rel.split(os.sep)):
+        return False
+    base = os.path.basename(target)
+    if base in _SENSITIVE_BASENAMES:
+        return False
+    low = base.lower()
+    if low.endswith(_SENSITIVE_SUFFIX):
+        return False
+    _, ext = os.path.splitext(low)
+    return ext in _PUBLIC_EXT
 _site_lock = threading.Lock()
 _admin_lock = threading.Lock()
 # SSE 订阅：站点配置变更时向在线前台广播
@@ -1982,8 +2017,7 @@ class Handler(BaseHTTPRequestHandler):
             if target != BASE_DIR and not target.startswith(BASE_DIR + os.sep):
                 self._send(403, b"forbidden", "text/plain; charset=utf-8")
                 return
-        if (os.path.basename(target) in ("maintain.json", "site.json", "admin.json")
-                or os.path.basename(target) == "admin.log" or target.endswith(".tmp")):
+        if not _is_public_static(target):
             self._send(404, b"not found", "text/plain; charset=utf-8")
             return
         if os.path.isdir(target):
