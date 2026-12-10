@@ -1430,15 +1430,17 @@ IN_HOST = os.environ.get("IN_HOST", "example.com")
 IN_ENDPOINT = os.environ.get("IN_ENDPOINT", "https://api.indexnow.org/indexnow")
 IN_TRIGGER_TOKEN = os.environ.get("IN_TRIGGER_TOKEN", "")
 
-# ---- AI 助手（DeepSeek 官方，OpenAI 兼容接口）----
+# ---- AI 助手（智谱 GLM，OpenAI 兼容接口）----
 # 启用开关由后台维护配置 ai_enabled 控制（默认关闭），此处只保留上游连接参数。
 DS_KEY = os.environ.get("DS_KEY", "")
-DS_HOST = os.environ.get("DS_HOST", "https://api.deepseek.com").rstrip("/")
-DS_MODEL = os.environ.get("DS_MODEL", "deepseek-chat")
-DS_MAX_TOKENS = int(os.environ.get("DS_MAX_TOKENS", "1024"))
+DS_HOST = os.environ.get("DS_HOST", "https://open.bigmodel.cn/api/paas/v4").rstrip("/")
+DS_MODEL = os.environ.get("DS_MODEL", "glm-4.7")
+DS_MAX_TOKENS = int(os.environ.get("DS_MAX_TOKENS", "512"))
 DS_TIMEOUT = int(os.environ.get("DS_TIMEOUT", "25"))
 DS_MAX_MESSAGES = 12          # 单次请求最多带回的历史条数
 DS_MAX_CHARS = 1200           # 单条消息长度上限
+# 智谱可退避重试的错误码：1302 限流、1305 访问量过大；1113 余额不足、1000 鉴权、1211 模型不存在不重试
+_RETRYABLE_CODES = {"1302", "1305"}
 AI_RATE_WINDOW = 60           # 限流窗口秒数
 AI_RATE_MAX = 10              # 窗口内单 IP 最多请求次数
 
@@ -1478,7 +1480,7 @@ def indexnow_submit():
 
 
 def _ds_chat(messages):
-    """转发到 DeepSeek 官方 chat/completions。返回 (结果dict, 状态码, 错误说明)。"""
+    """转发到智谱 GLM chat/completions。返回 (结果dict, 状态码, 错误说明)。"""
     if not DS_KEY:
         return None, 503, "未配置 AI 接口（DS_KEY 为空）"
     payload = {
@@ -1489,27 +1491,45 @@ def _ds_chat(messages):
         "stream": False,
     }
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        DS_HOST + "/chat/completions", data=data, method="POST",
-        headers={
-            "Content-Type": "application/json; charset=utf-8",
-            "Authorization": "Bearer " + DS_KEY,
-            "Accept": "application/json",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=DS_TIMEOUT) as r:
-            body = json.loads(r.read().decode("utf-8", "ignore"))
-        choice = (body.get("choices") or [{}])[0]
-        content = str((choice.get("message") or {}).get("content") or "").strip()
-        if not content:
-            return None, 502, "上游未返回内容"
-        return {"ok": True, "reply": content, "model": DS_MODEL}, 200, None
-    except urllib.error.HTTPError as e:
-        detail = e.read(300).decode("utf-8", "ignore")[:160]
-        return None, e.code if e.code in (401, 402, 429) else 502, "上游返回：%s" % detail
-    except Exception as e:
-        return None, 502, "上游请求失败：%s" % type(e).__name__
+    # 限流类错误退避重试：0s → 3s → 5s；余额/鉴权/模型不存在不重试
+    delays = [0, 3, 5]
+    last_code, last_detail, last_err = 502, "上游请求失败", ""
+    for attempt, delay in enumerate(delays):
+        if delay:
+            time.sleep(delay)
+        req = urllib.request.Request(
+            DS_HOST + "/chat/completions", data=data, method="POST",
+            headers={
+                "Content-Type": "application/json; charset=utf-8",
+                "Authorization": "Bearer " + DS_KEY,
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=DS_TIMEOUT) as r:
+                body = json.loads(r.read().decode("utf-8", "ignore"))
+            choice = (body.get("choices") or [{}])[0]
+            content = str((choice.get("message") or {}).get("content") or "").strip()
+            if not content:
+                return None, 502, "上游未返回内容"
+            return {"ok": True, "reply": content, "model": DS_MODEL}, 200, None
+        except urllib.error.HTTPError as e:
+            detail = e.read(300).decode("utf-8", "ignore")[:160]
+            err_code = ""
+            try:
+                err_body = json.loads(detail)
+                err_code = str(err_body.get("error", {}).get("code", ""))
+            except Exception:
+                pass
+            last_code, last_detail, last_err = e.code, detail, err_code
+            # 仅 429 且限流类错误码才退避重试，其余直接返回
+            if not (e.code == 429 and err_code in _RETRYABLE_CODES and attempt < len(delays) - 1):
+                code = e.code if e.code in (401, 402, 429) else 502
+                return None, code, "上游返回：%s" % detail
+        except Exception as e:
+            return None, 502, "上游请求失败：%s" % type(e).__name__
+    # 重试耗尽仍被限流
+    return None, 429, "AI 繁忙，请稍后再试"
 
 
 def _indexnow_worker():
