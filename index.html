@@ -260,6 +260,25 @@
   .eq-loc{font-family:var(--font-hand);font-size:14px;font-weight:600;}
   .eq-meta{font-size:12px;color:var(--sub);margin-top:2px;}
   .eq-src{margin-top:8px;color:var(--sub);font-size:11px;}
+  /* ===== 节点状态卡 ===== */
+  .nd{margin-bottom:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden;}
+  .nd-head{display:flex;align-items:center;gap:9px;padding:13px 15px;cursor:pointer;user-select:none;}
+  .nd-head .nd-icon{font-size:17px;}
+  .nd-head .nd-title{font-family:var(--font-hand);font-size:15px;font-weight:600;}
+  .nd-head .nd-count{color:var(--sub);font-size:12px;margin-left:2px;}
+  .nd-head .arrow{margin-left:auto;color:var(--sub);transition:transform .2s;}
+  .nd.open .nd-head .arrow{transform:rotate(-90deg);}
+  .nd-body{display:none;border-top:1px solid var(--line);padding:10px 12px;}
+  .nd.open .nd-body{display:block;}
+  .nd-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;}
+  .nd-item{display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:10px;background:var(--panel2);}
+  .nd-dot{flex:none;width:8px;height:8px;border-radius:50%;background:#9aa5ad;}
+  .nd-dot.on{background:#2fb36a;box-shadow:0 0 0 3px rgba(47,179,106,.16);}
+  .nd-dot.off{background:#d9433a;box-shadow:0 0 0 3px rgba(217,67,58,.16);}
+  .nd-name{font-family:var(--font-hand);font-size:13px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .nd-ms{margin-left:auto;font-size:11px;color:var(--sub);flex:none;}
+  .nd-ms.warn{color:#c9803a;}
+  .nd-src{margin-top:8px;color:var(--sub);font-size:11px;}
   .about-body{display:flex;flex-direction:column;gap:9px;font-size:13px;color:var(--sub);line-height:1.7;}
   .about-body p{margin:0;}
   .about-body b{color:var(--txt);}
@@ -315,6 +334,19 @@
   <main id="boards"></main>
 
   <div class="empty" id="empty">没有匹配的链接</div>
+
+  <section id="nodes" class="nd open">
+    <div class="nd-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="nd-icon">🖥️</span>
+      <span class="nd-title">节点状态</span>
+      <span class="nd-count" id="nd-count"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="nd-body">
+      <div class="nd-list" id="nd-list"></div>
+      <div class="nd-src">本机 TCP 端口探测，30 秒缓存；只反映端口可达性，不代表业务完全正常。</div>
+    </div>
+  </section>
 
   <section id="eq" class="eq open">
     <div class="eq-head" onclick="this.parentNode.classList.toggle('open')">
@@ -581,6 +613,7 @@ function applySite(conf){
   const m = document.getElementById("music"); if(m) m.style.display = mods.music === false ? "none" : "";
   const a = document.getElementById("access"); if(a) a.style.display = mods.access === false ? "none" : "";
   const e = document.getElementById("eq"); if(e) e.style.display = mods.earthquake === false ? "none" : "";
+  const nd = document.getElementById("nodes"); if(nd) nd.style.display = mods.nodes === false ? "none" : "";
   if(Array.isArray(conf.groups) && conf.groups.length){
     SECTIONS = conf.groups.map(g => ({
       icon: g.icon || "📁", title: g.title || "",
@@ -1006,6 +1039,46 @@ async function loadEq(){
 }
 loadEq();
 setInterval(loadEq, 5*60*1000);
+
+// ====== 节点状态卡 ======
+function renderNodes(d){
+  const box=document.getElementById("nd-list");
+  const cnt=document.getElementById("nd-count");
+  if(!box) return;
+  if(!d || !d.ok){
+    box.innerHTML='<div class="m-empty">节点探测暂不可用</div>';
+    if(cnt) cnt.textContent="";
+    return;
+  }
+  const ns=d.nodes||[];
+  const up=ns.filter(function(n){return n.up;}).length;
+  if(cnt) cnt.textContent=up+" / "+ns.length+" 在线"+(d.checked_at?" · "+d.checked_at:"");
+  if(!ns.length){ box.innerHTML='<div class="m-empty">未配置节点</div>'; return; }
+  box.innerHTML=ns.map(function(n){
+    const dot=n.up?"on":"off";
+    let ms="";
+    if(n.up && typeof n.ms==="number"){
+      ms=n.ms+"ms";
+    }else if(!n.up){
+      ms="离线";
+    }
+    const warn=(n.up && typeof n.ms==="number" && n.ms>800)?" warn":"";
+    return '<div class="nd-item" title="'+esc(n.note||n.name)+'">'+
+      '<span class="nd-dot '+dot+'"></span>'+
+      '<span class="nd-name">'+esc(n.name)+'</span>'+
+      '<span class="nd-ms'+warn+'">'+esc(ms)+'</span>'+
+    '</div>';
+  }).join("");
+}
+async function loadNodes(){
+  try{
+    const r=await fetch("/api/nodes");
+    if(!r.ok) throw new Error("http "+r.status);
+    renderNodes(await r.json());
+  }catch(e){ renderNodes({ok:false}); }
+}
+loadNodes();
+setInterval(loadNodes, 60*1000);
 
 // ====== 节日皮肤：跨年夜 / 春节自动换红 ======
 // 春节表：公历年 -> { eve: 除夕 MM-DD, day1: 正月初一 MM-DD }

@@ -275,7 +275,7 @@ def _default_site():
         "footer": "改链接：在后台「链接管理」里增删改；天气数据由本机后端代理获取。",
         "announcement": "",
         "theme": "pink",
-        "modules": {"weather": True, "music": True, "access": True, "earthquake": True},
+        "modules": {"weather": True, "music": True, "access": True, "earthquake": True, "nodes": True},
         "groups": [
             {"id": "g1", "icon": "📡", "title": "无线电 / SDR", "links": [
                 {"id": "l1", "icon": "📡", "name": "just Jakob WebSDR", "url": "https://sdr2.justjakob.de/", "desc": "德国公开短波接收", "hidden": False, "pinned": False},
@@ -323,7 +323,7 @@ def _load_site():
                     site[k] = str(data[k])
             mods = data.get("modules")
             if isinstance(mods, dict):
-                for k in ("weather", "music", "access", "earthquake"):
+                for k in ("weather", "music", "access", "earthquake", "nodes"):
                     site["modules"][k] = bool(mods.get(k, True))
             if isinstance(data.get("groups"), list):
                 site["groups"] = data["groups"]
@@ -382,7 +382,7 @@ def _clean_site(data):
     out["theme"] = theme if re.fullmatch(r"[A-Za-z0-9\-]{1,32}", theme) else "pink"
     mods = data.get("modules")
     if isinstance(mods, dict):
-        for k in ("weather", "music", "access", "earthquake"):
+        for k in ("weather", "music", "access", "earthquake", "nodes"):
             out["modules"][k] = bool(mods.get(k, True))
     groups = []
     for g in data.get("groups", []) or []:
@@ -439,6 +439,22 @@ EQ_LOC = os.environ.get("EQ_LOC", "111.70,40.79")            # 呼和浩特赛�
 _eq_lock = threading.Lock()
 _eq_cache = {"data": None, "ts": 0}
 _eq_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
+
+# ---- 节点状态（本机 TCP 端口探测，无依赖、免 key）----
+# 节点清单放同目录 nodes.json；文件不存在时用内置默认，全部为公网主机端口。
+NODES_FILE = os.environ.get("NODES_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "nodes.json"))
+NODES_CACHE_TTL = int(os.environ.get("NODES_CACHE_TTL", "30"))   # 探测结果缓存秒数
+NODES_TIMEOUT = float(os.environ.get("NODES_TIMEOUT", "3"))      # 单节点探测超时
+NODES_DEFAULT = [
+    {"name": "源站 6395", "host": "127.0.0.1", "port": 80, "note": "dashy 主站"},
+    {"name": "西安机", "host": "103.236.72.107", "port": 40338, "note": ""},
+    {"name": "zzj3", "host": "zzj3.wch1.top", "port": 32614, "note": ""},
+    {"name": "香港机", "host": "103.214.172.7", "port": 443, "note": ""},
+]
+
+_nodes_lock = threading.Lock()
+_nodes_cache = {"data": None, "ts": 0}
+_nodes_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
 
 _qw_lock = threading.Lock()
 _qw_cache = {}  # loc("lon,lat") -> {"data":..., "ts":...}，按坐标分别缓存
@@ -776,6 +792,109 @@ def get_earthquakes():
             if ent["data"]:
                 return {"ok": True, "source": "fallback", "events": ent["data"]}
             return {"ok": False, "error": "地震目录暂不可用", "events": []}
+
+
+def _load_nodes():
+    """读取 nodes.json；缺失或损坏时回落到内置默认清单。"""
+    try:
+        with open(NODES_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        raw = data.get("nodes") if isinstance(data, dict) else data
+        if not isinstance(raw, list):
+            raise ValueError("nodes not a list")
+        out = []
+        for n in raw:
+            if not isinstance(n, dict):
+                continue
+            name = str(n.get("name") or "").strip()
+            host = str(n.get("host") or "").strip()
+            if not name or not host:
+                continue
+            try:
+                port = int(n.get("port"))
+            except (TypeError, ValueError):
+                continue
+            if not (0 < port < 65536):
+                continue
+            out.append({"name": name[:20], "host": host, "port": port,
+                        "note": str(n.get("note") or "")[:30]})
+        if out:
+            return out
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+    return list(NODES_DEFAULT)
+
+
+def _tcp_probe(host, port, timeout):
+    """TCP 建连探测，返回 (是否通, 耗时毫秒)。"""
+    t0 = time.time()
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect((host, port))
+        return True, int((time.time() - t0) * 1000)
+    except Exception:
+        return False, None
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+def _probe_all(nodes):
+    """并发探测所有节点，结果按原顺序返回；每项只暴露名称、状态和延迟。"""
+    results = [None] * len(nodes)
+
+    def work(i, n):
+        ok, ms = _tcp_probe(n["host"], n["port"], NODES_TIMEOUT)
+        results[i] = {"name": n["name"], "up": ok, "ms": ms, "note": n["note"]}
+
+    threads = []
+    for i, n in enumerate(nodes):
+        t = threading.Thread(target=work, args=(i, n), daemon=True)
+        t.start()
+        threads.append(t)
+    for t in threads:
+        t.join(timeout=NODES_TIMEOUT + 2)  # 防止个别节点卡死整页
+    for i in range(len(results)):
+        if results[i] is None:
+            results[i] = {"name": nodes[i]["name"], "up": False, "ms": None,
+                          "note": nodes[i]["note"]}
+    return results
+
+
+def get_nodes():
+    """带缓存：窗口内复用上次探测结果，避免每次刷新都打一遍节点。"""
+    now = time.time()
+    with _nodes_lock:
+        ent = _nodes_cache
+        if ent["data"] is not None and now - ent["ts"] < NODES_CACHE_TTL:
+            cached = ent["data"]
+            return {"ok": True, "source": "cache", "nodes": cached,
+                    "up": sum(1 for x in cached if x["up"]), "total": len(cached),
+                    "checked_at": time.strftime("%H:%M:%S", time.localtime(ent["ts"]))}
+        _nodes_stat["calls"] += 1
+        try:
+            nodes = _load_nodes()
+            data = _probe_all(nodes)
+            ent["data"], ent["ts"] = data, now
+            _nodes_stat["ok"] += 1
+            _nodes_stat["last_err"] = None
+            up = sum(1 for x in data if x["up"])
+            return {"ok": True, "source": "probe", "nodes": data,
+                    "up": up, "total": len(data),
+                    "checked_at": time.strftime("%H:%M:%S", time.localtime(now))}
+        except Exception as e:
+            _nodes_stat["fail"] += 1
+            _nodes_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+            _nodes_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            if ent["data"] is not None:
+                return {"ok": True, "source": "fallback", "nodes": ent["data"],
+                        "checked_at": time.strftime("%H:%M:%S", time.localtime(ent["ts"]))}
+            return {"ok": False, "error": "节点探测失败", "nodes": []}
 
 
 # ---- Jamendo 独立音乐：只读代理（CC 授权曲库）；client_id 留空时返回待配置占位 ----
@@ -1160,6 +1279,7 @@ class Handler(BaseHTTPRequestHandler):
             "weather": dict(_qw_stat),
             "music": dict(_jm_stat),
             "eq": dict(_eq_stat),
+            "nodes": dict(_nodes_stat),
             "indexnow": dict(_in_last),
         }
 
@@ -1287,6 +1407,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/eq/stats":
             with _eq_lock:
                 self._send_json(200, dict(_eq_stat))
+            return
+        if path == "/api/nodes":
+            try:
+                self._send_json(200, get_nodes())
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "probe"})
+            return
+        if path == "/api/nodes/stats":
+            with _nodes_lock:
+                self._send_json(200, dict(_nodes_stat))
             return
         if path == "/api/music":
             q = urllib.parse.parse_qs(urlparse(self.path).query)
@@ -1703,6 +1833,7 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
       <label class="chk"><input type="checkbox" id="ap-mod-music"> 音乐</label>
       <label class="chk"><input type="checkbox" id="ap-mod-access"> 最近访问</label>
       <label class="chk"><input type="checkbox" id="ap-mod-eq"> 地震目录</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-nodes"> 节点状态</label>
     </label>
     <div class="bar"><button class="act" id="save-appearance">保存外观</button></div>
   </div>
@@ -1955,6 +2086,7 @@ function fillAppearance(){
   document.getElementById("ap-mod-music").checked=!!SITE.modules.music;
   document.getElementById("ap-mod-access").checked=!!SITE.modules.access;
   document.getElementById("ap-mod-eq").checked=!!SITE.modules.earthquake;
+  document.getElementById("ap-mod-nodes").checked=!!SITE.modules.nodes;
 }
 async function saveAppearance(ev){
   const restore=busy(ev&&ev.currentTarget);
@@ -1963,7 +2095,7 @@ async function saveAppearance(ev){
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
   SITE.theme=document.getElementById("ap-theme").value;
-  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,access:document.getElementById("ap-mod-access").checked,earthquake:document.getElementById("ap-mod-eq").checked};
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,access:document.getElementById("ap-mod-access").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked};
   try{
     const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
     if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));

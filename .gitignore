@@ -6,6 +6,8 @@ admin.json
 admin.json.tmp
 maintain.json
 maintain.json.tmp
+# 节点清单含主机地址，不入库（缺失时代码用内置默认）
+nodes.json
 
 # TLS 证书与私钥
 cert/
