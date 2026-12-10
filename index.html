@@ -260,6 +260,44 @@
   .eq-loc{font-family:var(--font-hand);font-size:14px;font-weight:600;}
   .eq-meta{font-size:12px;color:var(--sub);margin-top:2px;}
   .eq-src{margin-top:8px;color:var(--sub);font-size:11px;}
+  /* 短波传播 */
+  .sp-head,.dm-head{display:flex;align-items:center;gap:9px;padding:13px 15px;cursor:pointer;user-select:none;}
+  .sp-head .sp-icon,.dm-head .dm-icon{font-size:17px;}
+  .sp-head .sp-title,.dm-head .dm-title{font-family:var(--font-hand);font-size:15px;font-weight:600;}
+  .sp-head .sp-badge,.dm-head .dm-count{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--acc-dim);color:var(--acc);margin-left:2px;}
+  .sp-head .arrow,.dm-head .arrow{margin-left:auto;color:var(--sub);transition:transform .2s;}
+  .sp.open .sp-head .arrow,.dm.open .dm-head .arrow{transform:rotate(-90deg);}
+  .sp-body,.dm-body{display:none;border-top:1px solid var(--line);padding:12px 14px;}
+  .sp.open .sp-body,.dm.open .dm-body{display:block;}
+  .sp-nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(78px,1fr));gap:8px;margin-bottom:11px;}
+  .sp-num{background:var(--panel2);border-radius:10px;padding:8px 6px;text-align:center;}
+  .sp-num b{display:block;font-size:15px;font-weight:700;line-height:1.3;}
+  .sp-num span{display:block;font-size:11px;color:var(--sub);margin-top:2px;}
+  .sp-band{display:flex;align-items:center;gap:9px;padding:4px 0;}
+  .sp-band .bname{flex:none;width:40px;font-size:12px;color:var(--sub);}
+  .sp-band .btrack{flex:1;height:7px;border-radius:999px;background:var(--panel2);overflow:hidden;}
+  .sp-band .bfill{display:block;height:100%;border-radius:999px;transition:width .4s;}
+  .sp-band .bval{flex:none;width:58px;text-align:right;font-size:12px;font-weight:600;}
+  .sp-sub{margin-top:13px;padding-top:11px;border-top:1px dashed var(--line);font-size:12px;color:var(--sub);}
+  .sp-kw{display:grid;grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:8px;margin-top:8px;}
+  .sp-kwi{background:var(--panel2);border-radius:10px;padding:8px 10px;min-width:0;}
+  .sp-kwi .kname{font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px;}
+  .sp-kwi .kdot{width:7px;height:7px;border-radius:50%;flex:none;}
+  .sp-kwi .kdot.on{background:#2fb36a;}
+  .sp-kwi .kdot.off{background:#d9433a;}
+  .sp-kwi .kmeta{font-size:11px;color:var(--sub);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .sp-src,.dm-src{margin-top:8px;color:var(--sub);font-size:11px;line-height:1.6;}
+  /* 域名与证书到期 */
+  .dm-item{display:flex;align-items:center;gap:10px;padding:9px 2px;border-bottom:1px dashed var(--line);}
+  .dm-item:last-child{border-bottom:none;}
+  .dm-main{min-width:0;flex:1;}
+  .dm-name{font-size:13.5px;font-weight:600;letter-spacing:.2px;}
+  .dm-meta{font-size:11px;color:var(--sub);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .dm-badges{flex:none;display:flex;flex-direction:column;gap:4px;align-items:flex-end;}
+  .dm-badge{font-size:11px;font-weight:600;padding:3px 8px;border-radius:8px;background:var(--panel2);color:var(--sub);white-space:nowrap;}
+  .dm-badge.ok{background:rgba(47,179,106,.14);color:#2fb36a;}
+  .dm-badge.warn{background:rgba(201,128,58,.16);color:#c9803a;}
+  .dm-badge.bad{background:rgba(217,67,58,.16);color:#d9433a;}
   /* ===== 节点状态卡 ===== */
   .nd{margin-bottom:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden;}
   .nd-head{display:flex;align-items:center;gap:9px;padding:13px 15px;cursor:pointer;user-select:none;}
@@ -345,6 +383,35 @@
     <div class="nd-body">
       <div class="nd-list" id="nd-list"></div>
       <div class="nd-src">本机 TCP 端口探测，30 秒缓存；只反映端口可达性，不代表业务完全正常。</div>
+    </div>
+  </section>
+
+  <section id="prop" class="sp open">
+    <div class="sp-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="sp-icon">📶</span>
+      <span class="sp-title">短波传播 · 太阳与电离层</span>
+      <span class="sp-badge" id="sp-badge"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="sp-body">
+      <div class="sp-nums" id="sp-nums"></div>
+      <div class="sp-bands" id="sp-bands"></div>
+      <div class="sp-sub">KiwiSDR 公共节点</div>
+      <div class="sp-kw" id="sp-kw"></div>
+      <div class="sp-src">参数取自 NOAA 空间天气预报中心（SWPC）公开数据。波段评分为按 F10.7 与 Kp 推算的经验估计，只反映大尺度趋势，不代表某条具体电路一定可通，实际以信标与实测为准。</div>
+    </div>
+  </section>
+
+  <section id="dom" class="dm open">
+    <div class="dm-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="dm-icon">🔐</span>
+      <span class="dm-title">域名与证书到期</span>
+      <span class="dm-count" id="dm-count"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="dm-body">
+      <div class="dm-list" id="dm-list"></div>
+      <div class="dm-src">证书到期由本机直连目标端口读取（不校验证书链，自签证书同样可读）；域名到期经 RDAP 查注册局数据，6 小时缓存。</div>
     </div>
   </section>
 
@@ -614,6 +681,8 @@ function applySite(conf){
   const a = document.getElementById("access"); if(a) a.style.display = mods.access === false ? "none" : "";
   const e = document.getElementById("eq"); if(e) e.style.display = mods.earthquake === false ? "none" : "";
   const nd = document.getElementById("nodes"); if(nd) nd.style.display = mods.nodes === false ? "none" : "";
+  const pr = document.getElementById("prop"); if(pr) pr.style.display = mods.propagation === false ? "none" : "";
+  const dmc = document.getElementById("dom"); if(dmc) dmc.style.display = mods.domains === false ? "none" : "";
   if(Array.isArray(conf.groups) && conf.groups.length){
     SECTIONS = conf.groups.map(g => ({
       icon: g.icon || "📁", title: g.title || "",
@@ -1079,6 +1148,144 @@ async function loadNodes(){
 }
 loadNodes();
 setInterval(loadNodes, 60*1000);
+
+// ====== 短波传播 · 太阳与电离层 ======
+function spFill(s){
+  if(s >= 80) return "#2fb36a";
+  if(s >= 60) return "#8fae2f";
+  if(s >= 40) return "#c9803a";
+  return "#d9433a";
+}
+function renderProp(d){
+  const badge=document.getElementById("sp-badge");
+  const nums=document.getElementById("sp-nums");
+  const box=document.getElementById("sp-bands");
+  if(!box) return;
+  if(!d || d.ok===false){
+    box.innerHTML='<div class="m-empty">传播参数暂不可用</div>';
+    if(badge) badge.textContent="";
+    if(nums) nums.innerHTML="";
+    return;
+  }
+  if(badge) badge.textContent=(d.is_day?"白天":"夜间")+" · "+d.level+" "+d.overall;
+  const cells=[
+    ["SFI", d.sfi!=null?Math.round(d.sfi):"—", "太阳射电"],
+    ["Kp", d.kp!=null?(Math.round(d.kp*10)/10):"—", "地磁指数"],
+    ["Bz", d.bz!=null?(d.bz+" nT"):"—", "IMF 南北"],
+    ["太阳风", d.wind!=null?Math.round(d.wind):"—", "km/s"]
+  ];
+  if(nums) nums.innerHTML=cells.map(function(c){
+    return '<div class="sp-num"><b>'+esc(c[1])+'</b><span>'+esc(c[0])+' · '+esc(c[2])+'</span></div>';
+  }).join("");
+  const bs=d.bands||[];
+  box.innerHTML=bs.map(function(b){
+    return '<div class="sp-band">'+
+      '<span class="bname">'+esc(b.name)+'</span>'+
+      '<span class="btrack"><span class="bfill" style="width:'+b.score+'%;background:'+spFill(b.score)+'"></span></span>'+
+      '<span class="bval" style="color:'+spFill(b.score)+'">'+b.level+'</span>'+
+    '</div>';
+  }).join("") || '<div class="m-empty">暂无波段数据</div>';
+}
+async function loadProp(){
+  try{
+    const r=await fetch("/api/prop");
+    if(!r.ok) throw new Error("http "+r.status);
+    renderProp(await r.json());
+  }catch(e){ renderProp({ok:false}); }
+}
+function renderKiwi(d){
+  const box=document.getElementById("sp-kw");
+  if(!box) return;
+  if(!d || !d.ok){
+    box.innerHTML='<div class="m-empty">节点探测暂不可用</div>';
+    return;
+  }
+  const ns=d.nodes||[];
+  if(!ns.length){ box.innerHTML='<div class="m-empty">未配置 KiwiSDR</div>'; return; }
+  box.innerHTML=ns.map(function(n){
+    let meta;
+    if(!n.up){
+      meta="离线";
+    }else{
+      const u=(typeof n.users==="number")?n.users:"—";
+      const m=(typeof n.users_max==="number")?n.users_max:"—";
+      meta="占用 "+u+" / "+m+" 人"+(n.note==="private"?" · 私有":"");
+    }
+    const loc=n.loc?(" · "+n.loc):"";
+    return '<div class="sp-kwi" title="'+esc(n.name+(n.loc?" · "+n.loc:"")+(n.bands?" · "+n.bands:""))+'">'+
+      '<div class="kname"><span class="kdot '+(n.up?"on":"off")+'"></span>'+esc(n.name)+'</div>'+
+      '<div class="kmeta">'+esc(meta+loc)+'</div>'+
+    '</div>';
+  }).join("");
+}
+async function loadKiwi(){
+  try{
+    const r=await fetch("/api/kiwi");
+    if(!r.ok) throw new Error("http "+r.status);
+    renderKiwi(await r.json());
+  }catch(e){ renderKiwi({ok:false}); }
+}
+loadProp(); loadKiwi();
+setInterval(loadProp, 5*60*1000);
+setInterval(loadKiwi, 90*1000);
+
+// ====== 域名与证书到期 ======
+function dmBadge(label, days, warnAt, badAt){
+  if(days===null || days===undefined) return '<span class="dm-badge">'+esc(label)+'未知</span>';
+  let cls="ok";
+  if(days <= badAt) cls="bad";
+  else if(days <= warnAt) cls="warn";
+  return '<span class="dm-badge '+cls+'">'+esc(label)+days+'天</span>';
+}
+function renderDom(d){
+  const box=document.getElementById("dm-list");
+  const cnt=document.getElementById("dm-count");
+  if(!box) return;
+  if(!d || !d.ok){
+    box.innerHTML='<div class="m-empty">到期信息暂不可用</div>';
+    if(cnt) cnt.textContent="";
+    return;
+  }
+  const its=d.items||[];
+  let soon=0;
+  its.forEach(function(it){
+    if(it.cert && it.cert.days<=21) soon++;
+    if(it.dom && it.dom.days<=45) soon++;
+  });
+  if(cnt) cnt.textContent = soon ? (soon+" 项临近到期") : (its.length+" 项正常");
+  if(!its.length){ box.innerHTML='<div class="m-empty">未配置域名</div>'; return; }
+  box.innerHTML=its.map(function(it){
+    const metas=[];
+    if(it.cert){
+      metas.push("证书 "+it.cert.expire+(it.cert.issuer?" · "+it.cert.issuer:""));
+    }else if(it.cert_err){
+      metas.push("证书读取失败（"+it.cert_err+"）");
+    }
+    if(it.dom){
+      metas.push("域名 "+it.dom.expire);
+    }else if(it.dom_err){
+      metas.push("域名查询失败（"+it.dom_err+"）");
+    }
+    const badges=[];
+    if(it.cert) badges.push(dmBadge("证书 ", it.cert.days, 21, 7));
+    if(it.dom) badges.push(dmBadge("域名 ", it.dom.days, 45, 15));
+    return '<div class="dm-item">'+
+      '<div class="dm-main"><div class="dm-name">'+esc(it.name)+'</div>'+
+      metas.map(function(m){return '<div class="dm-meta">'+esc(m)+'</div>';}).join("")+
+      '</div>'+
+      '<div class="dm-badges">'+badges.join("")+'</div>'+
+    '</div>';
+  }).join("");
+}
+async function loadDomains(){
+  try{
+    const r=await fetch("/api/domains");
+    if(!r.ok) throw new Error("http "+r.status);
+    renderDom(await r.json());
+  }catch(e){ renderDom({ok:false}); }
+}
+loadDomains();
+setInterval(loadDomains, 30*60*1000);
 
 // ====== 节日皮肤：跨年夜 / 春节自动换红 ======
 // 春节表：公历年 -> { eve: 除夕 MM-DD, day1: 正月初一 MM-DD }

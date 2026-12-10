@@ -275,7 +275,8 @@ def _default_site():
         "footer": "改链接：在后台「链接管理」里增删改；天气数据由本机后端代理获取。",
         "announcement": "",
         "theme": "pink",
-        "modules": {"weather": True, "music": True, "access": True, "earthquake": True, "nodes": True},
+        "modules": {"weather": True, "music": True, "access": True, "earthquake": True,
+                     "nodes": True, "propagation": True, "domains": True},
         "groups": [
             {"id": "g1", "icon": "📡", "title": "无线电 / SDR", "links": [
                 {"id": "l1", "icon": "📡", "name": "just Jakob WebSDR", "url": "https://sdr2.justjakob.de/", "desc": "德国公开短波接收", "hidden": False, "pinned": False},
@@ -323,7 +324,8 @@ def _load_site():
                     site[k] = str(data[k])
             mods = data.get("modules")
             if isinstance(mods, dict):
-                for k in ("weather", "music", "access", "earthquake", "nodes"):
+                for k in ("weather", "music", "access", "earthquake", "nodes",
+                      "propagation", "domains"):
                     site["modules"][k] = bool(mods.get(k, True))
             if isinstance(data.get("groups"), list):
                 site["groups"] = data["groups"]
@@ -382,7 +384,8 @@ def _clean_site(data):
     out["theme"] = theme if re.fullmatch(r"[A-Za-z0-9\-]{1,32}", theme) else "pink"
     mods = data.get("modules")
     if isinstance(mods, dict):
-        for k in ("weather", "music", "access", "earthquake", "nodes"):
+        for k in ("weather", "music", "access", "earthquake", "nodes",
+                      "propagation", "domains"):
             out["modules"][k] = bool(mods.get(k, True))
     groups = []
     for g in data.get("groups", []) or []:
@@ -455,6 +458,46 @@ NODES_DEFAULT = [
 _nodes_lock = threading.Lock()
 _nodes_cache = {"data": None, "ts": 0}
 _nodes_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
+
+# ---- 短波传播（NOAA SWPC 公开数据，免 key）----
+# 用太阳射电流量 F10.7、行星 Kp 指数、太阳风 IMF Bz 估算 HF 各波段可通性。
+# 属经验模型，只反映大尺度趋势，不替代电离层垂测与实测信标。
+SP_KP_URL = os.environ.get("SP_KP_URL", "https://services.swpc.noaa.gov/json/planetary_k_index_1m.json")
+SP_FLUX_URL = os.environ.get("SP_FLUX_URL", "https://services.swpc.noaa.gov/products/summary/10cm-flux.json")
+SP_WIND_URL = os.environ.get("SP_WIND_URL", "https://services.swpc.noaa.gov/products/summary/solar-wind-speed.json")
+SP_BZ_URL = os.environ.get("SP_BZ_URL", "https://services.swpc.noaa.gov/products/summary/solar-wind-mag-field.json")
+SP_CACHE_TTL = int(os.environ.get("SP_CACHE_TTL", "600"))   # 传播参数 10 分钟缓存
+SP_TZ_OFFSET = int(os.environ.get("SP_TZ_OFFSET", "8"))     # 判定昼夜用的时区偏移
+
+# KiwiSDR 公共节点：清单放同目录 kiwi.json，探 /status 取在线状态与占用人数
+KIWI_FILE = os.environ.get("KIWI_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "kiwi.json"))
+KIWI_CACHE_TTL = int(os.environ.get("KIWI_CACHE_TTL", "60"))
+KIWI_TIMEOUT = float(os.environ.get("KIWI_TIMEOUT", "6"))
+KIWI_DEFAULT = [
+    {"name": "K1RA 弗吉尼亚", "host": "kiwisdr.k1ra.us", "port": 8073},
+    {"name": "BH4DTS 南京", "host": "sdr.bh4dts.site", "port": 8073},
+]
+
+# ---- 域名与证书到期（RDAP 查域名 + TLS 握手取证书，免 key）----
+DOMAINS_FILE = os.environ.get("DOMAINS_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "domains.json"))
+DOM_CACHE_TTL = int(os.environ.get("DOM_CACHE_TTL", "21600"))  # 到期信息变化慢，6 小时缓存
+DOM_RDAP = os.environ.get("DOM_RDAP", "https://rdap.org/domain/")
+DOM_DEFAULT = [
+    {"name": "凌霄中枢", "host": "629.chenfei.tech", "port": 443, "domain": "chenfei.tech"},
+    {"name": "wch1.top", "host": "", "port": 0, "domain": "wch1.top"},
+]
+
+_sp_lock = threading.Lock()
+_sp_cache = {"data": None, "ts": 0}
+_sp_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
+
+_kiwi_lock = threading.Lock()
+_kiwi_cache = {"data": None, "ts": 0}
+_kiwi_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
+
+_dom_lock = threading.Lock()
+_dom_cache = {"data": None, "ts": 0}
+_dom_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
 
 _qw_lock = threading.Lock()
 _qw_cache = {}  # loc("lon,lat") -> {"data":..., "ts":...}，按坐标分别缓存
@@ -875,7 +918,7 @@ def get_nodes():
             cached = ent["data"]
             return {"ok": True, "source": "cache", "nodes": cached,
                     "up": sum(1 for x in cached if x["up"]), "total": len(cached),
-                    "checked_at": time.strftime("%H:%M:%S", time.localtime(ent["ts"]))}
+                    "checked_at": _now_bj().strftime("%H:%M:%S")}
         _nodes_stat["calls"] += 1
         try:
             nodes = _load_nodes()
@@ -886,15 +929,457 @@ def get_nodes():
             up = sum(1 for x in data if x["up"])
             return {"ok": True, "source": "probe", "nodes": data,
                     "up": up, "total": len(data),
-                    "checked_at": time.strftime("%H:%M:%S", time.localtime(now))}
+                    "checked_at": _now_bj().strftime("%H:%M:%S")}
         except Exception as e:
             _nodes_stat["fail"] += 1
             _nodes_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
             _nodes_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
             if ent["data"] is not None:
                 return {"ok": True, "source": "fallback", "nodes": ent["data"],
-                        "checked_at": time.strftime("%H:%M:%S", time.localtime(ent["ts"]))}
+                        "checked_at": _now_bj().strftime("%H:%M:%S")}
             return {"ok": False, "error": "节点探测失败", "nodes": []}
+
+
+# ===== 短波传播：NOAA SWPC 参数 + HF 波段经验评估 =====
+HF_BANDS = [("80m", 3.5), ("40m", 7.0), ("30m", 10.1), ("20m", 14.0),
+            ("17m", 18.1), ("15m", 21.0), ("12m", 24.9), ("10m", 28.0)]
+
+
+def _sp_json(url):
+    """取 NOAA SWPC 摘要接口，统一返回 list（单对象则包成单元素表）。"""
+    req = urllib.request.Request(url, headers={"User-Agent": "dashy/1.0"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        raw = r.read()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    data = json.loads(raw.decode("utf-8"))
+    if isinstance(data, list):
+        return data
+    return [data] if isinstance(data, dict) else []
+
+
+def _sp_last(url):
+    arr = _sp_json(url)
+    return arr[-1] if arr and isinstance(arr[-1], dict) else None
+
+
+def _band_score(mhz, sfi, is_day):
+    """单波段可通性基准分（0-100），未计入地磁扰动扣分。
+
+    按 F10.7 估算当时最高可用频率 MUF：白天 MUF≈4+0.12×SFI(MHz)，
+    夜间 MUF≈2+0.08×SFI。以 f/MUF 比值打分，低于 MUF 平缓衰减、
+    高于 MUF 陡降；白天再叠加 D 层吸收项（频率越低吸收越重，夜间消失）。
+    """
+    muf = (4.0 + 0.12 * sfi) if is_day else (2.0 + 0.08 * sfi)
+    r = mhz / max(muf, 1.0)
+    if r <= 1.0:
+        base = 100.0 - 45.0 * (1.0 - r) ** 1.5
+    else:
+        base = 100.0 - 150.0 * (r - 1.0) ** 0.8
+    if is_day:
+        base -= 58.0 * (1.0 - min(mhz / 14.0, 1.0)) ** 1.3
+    return max(0.0, min(100.0, base))
+
+
+def _kp_penalty(kp):
+    """地磁扰动对 HF 的压制：Kp 越大，高纬路径与高波段越先崩。"""
+    if kp is None:
+        return 0.0
+    if kp < 3:
+        return 0.0
+    if kp < 4:
+        return 12.0
+    if kp < 5:
+        return 28.0
+    if kp < 6:
+        return 48.0
+    return 70.0
+
+
+def _sp_level(score):
+    if score >= 80:
+        return "优"
+    if score >= 60:
+        return "良"
+    if score >= 40:
+        return "一般"
+    return "差"
+
+
+def _sp_fetch():
+    """汇总 SFI / Kp / 太阳风 / Bz，并算出各波段评分。"""
+    sfi = kp = bz = bt = wind = None
+    ent = _sp_last(SP_FLUX_URL)
+    if ent:
+        try:
+            sfi = float(ent.get("flux"))
+        except (TypeError, ValueError):
+            sfi = None
+    if sfi is None:
+        raise RuntimeError("F10.7 unavailable")
+    ent = _sp_last(SP_KP_URL)
+    if ent:
+        for key in ("kp_index", "estimated_kp"):
+            try:
+                kp = float(ent.get(key))
+                break
+            except (TypeError, ValueError):
+                continue
+    ent = _sp_last(SP_WIND_URL)
+    if ent:
+        try:
+            wind = float(ent.get("proton_speed"))
+        except (TypeError, ValueError):
+            wind = None
+    ent = _sp_last(SP_BZ_URL)
+    if ent:
+        try:
+            bz = float(ent.get("bz_gsm"))
+        except (TypeError, ValueError):
+            bz = None
+        try:
+            bt = float(ent.get("bt"))
+        except (TypeError, ValueError):
+            bt = None
+
+    lh = (datetime.now(timezone.utc) + timedelta(hours=SP_TZ_OFFSET)).hour
+    is_day = 6 <= lh < 18
+    pen = _kp_penalty(kp)
+    if bz is not None:
+        if bz <= -15:
+            pen += 14.0
+        elif bz <= -10:
+            pen += 8.0
+
+    bands = []
+    for name, mhz in HF_BANDS:
+        score = max(0.0, min(100.0, _band_score(mhz, sfi, is_day) - pen))
+        bands.append({"name": name, "score": round(score), "level": _sp_level(score)})
+
+    # 综合分：既看最好的波段能开多好，也看整体有多少波段可用
+    scores = [b["score"] for b in bands]
+    overall = round(0.6 * max(scores) + 0.4 * (sum(scores) / len(scores))) if scores else 0
+    return {
+        "sfi": sfi, "kp": kp, "bz": bz, "bt": bt, "wind": wind,
+        "is_day": is_day, "local_hour": lh,
+        "overall": overall, "level": _sp_level(overall),
+        "bands": bands,
+    }
+
+
+def get_propagation():
+    """带缓存与失败兜底：10 分钟内复用结果，回源失败返回上次成功数据。"""
+    now = time.time()
+    with _sp_lock:
+        ent = _sp_cache
+        if ent["data"] and now - ent["ts"] < SP_CACHE_TTL:
+            out = dict(ent["data"])
+            out["source"] = "cache"
+            out["checked_at"] = _now_bj().strftime("%H:%M")
+            return out
+        _sp_stat["calls"] += 1
+        try:
+            data = _sp_fetch()
+            ent["data"], ent["ts"] = data, now
+            _sp_stat["ok"] += 1
+            _sp_stat["last_err"] = None
+            out = dict(data)
+            out["source"] = "upstream"
+            out["checked_at"] = _now_bj().strftime("%H:%M")
+            return out
+        except Exception as e:
+            _sp_stat["fail"] += 1
+            _sp_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+            _sp_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            if ent["data"]:
+                out = dict(ent["data"])
+                out["source"] = "fallback"
+                out["checked_at"] = _now_bj().strftime("%H:%M")
+                return out
+            return {"ok": False, "error": "传播参数暂不可用", "bands": []}
+
+
+# ===== KiwiSDR 公共节点探活（探 /status，读在线状态与占用人数）=====
+def _load_kiwi():
+    """读取 kiwi.json；缺失或损坏时回落到内置默认清单。"""
+    try:
+        with open(KIWI_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        raw = data.get("nodes") if isinstance(data, dict) else data
+        if not isinstance(raw, list):
+            raise ValueError("nodes not a list")
+        out = []
+        for n in raw:
+            if not isinstance(n, dict):
+                continue
+            host = str(n.get("host") or "").strip()
+            if not host:
+                continue
+            try:
+                port = int(n.get("port") or 8073)
+            except (TypeError, ValueError):
+                port = 8073
+            out.append({"name": str(n.get("name") or host)[:40], "host": host, "port": port})
+        return out or [dict(x) for x in KIWI_DEFAULT]
+    except Exception:
+        return [dict(x) for x in KIWI_DEFAULT]
+
+
+def _kiwi_status(node):
+    """取单个 KiwiSDR 的 /status 纯文本，解析成键值对；http 失败再试 https。"""
+    last = None
+    for scheme in ("http", "https"):
+        try:
+            url = "%s://%s:%d/status" % (scheme, node["host"], node["port"])
+            req = urllib.request.Request(url, headers={"User-Agent": "dashy/1.0"})
+            kw = {}
+            if scheme == "https":
+                kw["context"] = ssl._create_unverified_context()
+            with urllib.request.urlopen(req, timeout=KIWI_TIMEOUT, **kw) as r:
+                raw = r.read(8192).decode("utf-8", "replace")
+            info = {}
+            for line in raw.splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    info[k.strip()] = v.strip()
+            if "status" not in info and "users" not in info:
+                raise RuntimeError("not kiwi status")
+            return info
+        except Exception as e:
+            last = e
+    raise last if last else RuntimeError("probe failed")
+
+
+def _probe_kiwi_all(nodes):
+    """每个节点一线程并发探测，等不到结果的按离线处理。"""
+    results = [None] * len(nodes)
+
+    def run(i, n):
+        try:
+            info = _kiwi_status(n)
+            offline = info.get("offline", "").lower() in ("yes", "true", "1")
+            st = info.get("status", "").lower()
+            # private 是私有实例：能应答就说明在线，只是不对外开放收听
+            up = (not offline) and st not in ("offline", "down", "dead")
+            users = info.get("users")
+            umax = info.get("users_max")
+            try:
+                users = int(users) if users is not None else None
+            except (TypeError, ValueError):
+                users = None
+            try:
+                umax = int(umax) if umax is not None else None
+            except (TypeError, ValueError):
+                umax = None
+            results[i] = {
+                "name": n["name"], "up": up,
+                "users": users, "users_max": umax,
+                "loc": str(info.get("loc") or "")[:48],
+                "bands": str(info.get("bands") or "")[:32],
+                "snr": str(info.get("snr") or "")[:16],
+                "note": "private" if st == "private" else "",
+            }
+        except Exception:
+            results[i] = {"name": n["name"], "up": False, "users": None,
+                          "users_max": None, "loc": "", "bands": "", "snr": ""}
+
+    threads = []
+    for i, n in enumerate(nodes):
+        t = threading.Thread(target=run, args=(i, n), daemon=True)
+        t.start()
+        threads.append(t)
+    deadline = time.time() + KIWI_TIMEOUT + 2
+    for t in threads:
+        t.join(timeout=max(0.0, deadline - time.time()))
+    for i, n in enumerate(nodes):
+        if results[i] is None:
+            results[i] = {"name": n["name"], "up": False, "users": None,
+                          "users_max": None, "loc": "", "bands": "", "snr": ""}
+    return results
+
+
+def get_kiwi():
+    """KiwiSDR 节点状态，60 秒缓存。"""
+    now = time.time()
+    with _kiwi_lock:
+        ent = _kiwi_cache
+        if ent["data"] is not None and now - ent["ts"] < KIWI_CACHE_TTL:
+            cached = ent["data"]
+            return {"ok": True, "source": "cache", "nodes": cached,
+                    "up": sum(1 for x in cached if x["up"]), "total": len(cached),
+                    "checked_at": _now_bj().strftime("%H:%M:%S")}
+        _kiwi_stat["calls"] += 1
+        try:
+            data = _probe_kiwi_all(_load_kiwi())
+            ent["data"], ent["ts"] = data, now
+            _kiwi_stat["ok"] += 1
+            _kiwi_stat["last_err"] = None
+            return {"ok": True, "source": "probe", "nodes": data,
+                    "up": sum(1 for x in data if x["up"]), "total": len(data),
+                    "checked_at": _now_bj().strftime("%H:%M:%S")}
+        except Exception as e:
+            _kiwi_stat["fail"] += 1
+            _kiwi_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+            _kiwi_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            if ent["data"] is not None:
+                return {"ok": True, "source": "fallback", "nodes": ent["data"],
+                        "up": sum(1 for x in ent["data"] if x["up"]),
+                        "total": len(ent["data"]),
+                        "checked_at": _now_bj().strftime("%H:%M:%S")}
+            return {"ok": False, "error": "KiwiSDR 探测失败", "nodes": []}
+
+
+# ===== 域名与证书到期看板 =====
+def _load_domains():
+    """读取 domains.json；缺失或损坏时回落到内置默认清单。
+
+    host 留空表示只查域名到期，不做证书探测。
+    """
+    try:
+        with open(DOMAINS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        raw = data.get("domains") if isinstance(data, dict) else data
+        if not isinstance(raw, list):
+            raise ValueError("domains not a list")
+        out = []
+        for d in raw:
+            if not isinstance(d, dict):
+                continue
+            dom = str(d.get("domain") or "").strip().lower()
+            if not dom:
+                continue
+            host = str(d.get("host") or "").strip()
+            try:
+                port = int(d.get("port") or 443)
+            except (TypeError, ValueError):
+                port = 443
+            out.append({"name": str(d.get("name") or dom)[:40],
+                        "host": host, "port": port, "domain": dom})
+        return out or [dict(x) for x in DOM_DEFAULT]
+    except Exception:
+        return [dict(x) for x in DOM_DEFAULT]
+
+
+def _cert_expiry(host, port):
+    """TLS 握手取对端证书，返回到期日与剩余天数。
+
+    不校验证书链——这里只关心「什么时候过期」，自签证书同样能读。
+    """
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    with socket.create_connection((host, int(port)), 8) as s:
+        s.settimeout(10)
+        with ctx.wrap_socket(s, server_hostname=host) as ss:
+            der = ss.getpeercert(binary_form=True)
+    if not der:
+        raise RuntimeError("empty cert")
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    cert = x509.load_der_x509_certificate(der)
+    try:
+        exp = cert.not_valid_after_utc
+    except AttributeError:
+        exp = cert.not_valid_after.replace(tzinfo=timezone.utc)
+    issuer = ""
+    try:
+        issuer = cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
+    except Exception:
+        pass
+    days = (exp - datetime.now(timezone.utc)).days
+    return {"expire": exp.strftime("%Y-%m-%d"), "days": days, "issuer": issuer[:60]}
+
+
+def _parse_iso_days(s):
+    """ISO 时间串 -> (YYYY-MM-DD, 剩余天数)。"""
+    t = re.sub(r"\.\d+", "", str(s).replace("Z", "+00:00"))
+    dt = datetime.fromisoformat(t)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.strftime("%Y-%m-%d"), (dt - datetime.now(timezone.utc)).days
+
+
+def _rdap_expiry(domain):
+    """经 rdap.org 引导到权威 RDAP 服务，取域名注册到期日。"""
+    url = DOM_RDAP + urllib.parse.quote(domain)
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "dashy/1.0", "Accept": "application/rdap+json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    if not isinstance(data, dict):
+        raise RuntimeError("bad rdap response")
+    exp = None
+    for e in data.get("events", []) or []:
+        if str(e.get("eventAction", "")).lower() == "expiration":
+            exp = e.get("eventDate")
+            break
+    if not exp:
+        raise RuntimeError("no expiration event")
+    expire, days = _parse_iso_days(exp)
+    return {"expire": expire, "days": days}
+
+
+def _dom_check_all(items):
+    """并发检查每个条目的证书与域名到期；单项失败不影响其他项。"""
+    results = [None] * len(items)
+
+    def run(i, d):
+        item = {"name": d["name"], "domain": d["domain"],
+                "cert": None, "cert_err": None, "dom": None, "dom_err": None}
+        if d.get("host"):
+            try:
+                item["cert"] = _cert_expiry(d["host"], d["port"])
+            except Exception as e:
+                item["cert_err"] = type(e).__name__
+        try:
+            item["dom"] = _rdap_expiry(d["domain"])
+        except Exception as e:
+            item["dom_err"] = type(e).__name__
+        results[i] = item
+
+    threads = []
+    for i, d in enumerate(items):
+        t = threading.Thread(target=run, args=(i, d), daemon=True)
+        t.start()
+        threads.append(t)
+    for t in threads:
+        t.join(timeout=25)
+    empty = [{"name": items[i]["name"], "domain": items[i]["domain"], "cert": None,
+              "cert_err": "timeout", "dom": None, "dom_err": "timeout"}
+             for i in range(len(items)) if results[i] is None]
+    for i in range(len(items)):
+        if results[i] is None:
+            results[i] = empty.pop(0) if empty else {
+                "name": items[i]["name"], "domain": items[i]["domain"],
+                "cert": None, "cert_err": "timeout", "dom": None, "dom_err": "timeout"}
+    return results
+
+
+def get_domains():
+    """域名与证书到期，6 小时缓存（这类信息本来就变得很慢）。"""
+    now = time.time()
+    with _dom_lock:
+        ent = _dom_cache
+        if ent["data"] is not None and now - ent["ts"] < DOM_CACHE_TTL:
+            cached = ent["data"]
+            return {"ok": True, "source": "cache", "items": cached,
+                    "checked_at": _now_bj().strftime("%Y-%m-%d %H:%M")}
+        _dom_stat["calls"] += 1
+        try:
+            data = _dom_check_all(_load_domains())
+            ent["data"], ent["ts"] = data, now
+            _dom_stat["ok"] += 1
+            _dom_stat["last_err"] = None
+            return {"ok": True, "source": "upstream", "items": data,
+                    "checked_at": _now_bj().strftime("%Y-%m-%d %H:%M")}
+        except Exception as e:
+            _dom_stat["fail"] += 1
+            _dom_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+            _dom_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            if ent["data"] is not None:
+                return {"ok": True, "source": "fallback", "items": ent["data"],
+                        "checked_at": _now_bj().strftime("%Y-%m-%d %H:%M")}
+            return {"ok": False, "error": "到期信息暂不可用", "items": []}
 
 
 # ---- Jamendo 独立音乐：只读代理（CC 授权曲库）；client_id 留空时返回待配置占位 ----
@@ -1280,6 +1765,9 @@ class Handler(BaseHTTPRequestHandler):
             "music": dict(_jm_stat),
             "eq": dict(_eq_stat),
             "nodes": dict(_nodes_stat),
+            "propagation": dict(_sp_stat),
+            "kiwi": dict(_kiwi_stat),
+            "domains": dict(_dom_stat),
             "indexnow": dict(_in_last),
         }
 
@@ -1417,6 +1905,36 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/nodes/stats":
             with _nodes_lock:
                 self._send_json(200, dict(_nodes_stat))
+            return
+        if path == "/api/prop":
+            try:
+                self._send_json(200, get_propagation())
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "upstream", "bands": []})
+            return
+        if path == "/api/prop/stats":
+            with _sp_lock:
+                self._send_json(200, dict(_sp_stat))
+            return
+        if path == "/api/kiwi":
+            try:
+                self._send_json(200, get_kiwi())
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "probe", "nodes": []})
+            return
+        if path == "/api/kiwi/stats":
+            with _kiwi_lock:
+                self._send_json(200, dict(_kiwi_stat))
+            return
+        if path == "/api/domains":
+            try:
+                self._send_json(200, get_domains())
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "upstream", "items": []})
+            return
+        if path == "/api/domains/stats":
+            with _dom_lock:
+                self._send_json(200, dict(_dom_stat))
             return
         if path == "/api/music":
             q = urllib.parse.parse_qs(urlparse(self.path).query)
@@ -1834,6 +2352,8 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
       <label class="chk"><input type="checkbox" id="ap-mod-access"> 最近访问</label>
       <label class="chk"><input type="checkbox" id="ap-mod-eq"> 地震目录</label>
       <label class="chk"><input type="checkbox" id="ap-mod-nodes"> 节点状态</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-prop"> 短波传播</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-domains"> 到期看板</label>
     </label>
     <div class="bar"><button class="act" id="save-appearance">保存外观</button></div>
   </div>
@@ -2087,6 +2607,8 @@ function fillAppearance(){
   document.getElementById("ap-mod-access").checked=!!SITE.modules.access;
   document.getElementById("ap-mod-eq").checked=!!SITE.modules.earthquake;
   document.getElementById("ap-mod-nodes").checked=!!SITE.modules.nodes;
+  document.getElementById("ap-mod-prop").checked=!!SITE.modules.propagation;
+  document.getElementById("ap-mod-domains").checked=!!SITE.modules.domains;
 }
 async function saveAppearance(ev){
   const restore=busy(ev&&ev.currentTarget);
@@ -2095,7 +2617,7 @@ async function saveAppearance(ev){
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
   SITE.theme=document.getElementById("ap-theme").value;
-  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,access:document.getElementById("ap-mod-access").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked};
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,access:document.getElementById("ap-mod-access").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked};
   try{
     const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
     if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));
@@ -2114,12 +2636,17 @@ async function loadStats(){
   const top=(s.top||[]).map(x=>'<tr><td>'+esc(x.path)+'</td><td>'+x.count+'</td></tr>').join("")||'<tr><td colspan="2" class="empty">暂无</td></tr>';
   const recent=(s.recent||[]).slice(0,10).map(e=>'<tr><td>'+esc(e.time)+'</td><td>'+esc(e.path)+'</td><td>'+esc(e.code)+'</td></tr>').join("");
   const w=s.weather||{}, m=s.music||{}, i=s.indexnow||{};
+  const nd=s.nodes||{}, pp=s.propagation||{}, kw=s.kiwi||{}, dm=s.domains||{};
   box.innerHTML=
    '<div class="stat-grid">'+
     '<div class="stat"><b>'+s.pv+'</b><span>累计访问(PV)</span></div>'+
     '<div class="stat"><b>'+s.visitors+'</b><span>近期独立 IP</span></div>'+
     '<div class="stat"><b>'+(w.ok||0)+'/'+(w.calls||0)+'</b><span>天气成功/调用</span></div>'+
     '<div class="stat"><b>'+(m.ok||0)+'/'+(m.calls||0)+'</b><span>音乐成功/调用</span></div>'+
+    '<div class="stat"><b>'+(nd.ok||0)+'/'+(nd.calls||0)+'</b><span>节点探测成功/调用</span></div>'+
+    '<div class="stat"><b>'+(pp.ok||0)+'/'+(pp.calls||0)+'</b><span>传播数据成功/调用</span></div>'+
+    '<div class="stat"><b>'+(kw.ok||0)+'/'+(kw.calls||0)+'</b><span>KiwiSDR 成功/调用</span></div>'+
+    '<div class="stat"><b>'+(dm.ok||0)+'/'+(dm.calls||0)+'</b><span>到期查询成功/调用</span></div>'+
    '</div>'+
    '<b>热门路径</b><table><tr><th>路径</th><th>次数</th></tr>'+top+'</table>'+
    '<b style="display:block;margin-top:12px">最近访问</b><table><tr><th>时间</th><th>路径</th><th>状态</th></tr>'+recent+'</table>'+

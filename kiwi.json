@@ -1,0 +1,7 @@
+{
+  "_说明": "KiwiSDR 节点清单。name 显示在卡片上；host/port 只留在后端，不下发前端。",
+  "nodes": [
+    {"name": "K1RA 弗吉尼亚", "host": "kiwisdr.k1ra.us", "port": 8073},
+    {"name": "BH4DTS 南京", "host": "sdr.bh4dts.site", "port": 8073}
+  ]
+}

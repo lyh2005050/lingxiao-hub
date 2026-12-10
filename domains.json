@@ -1,0 +1,7 @@
+{
+  "_说明": "域名与证书到期看板。host 填要取证的域名（留空则只查域名到期）；domain 填注册域名，用于 RDAP 查到期日。",
+  "domains": [
+    {"name": "凌霄中枢", "host": "629.chenfei.tech", "port": 443, "domain": "chenfei.tech"},
+    {"name": "wch1.top", "host": "", "port": 0, "domain": "wch1.top"}
+  ]
+}

@@ -18,6 +18,9 @@
 - 天气卡片：实况 8 项、7 天预报、24 小时曲线、空气质量、生活指数、气象预警
 - 在线电台：Jamendo 曲库代理，带缓存，不暴露 client_id 到前端
 - 地震目录：接中国地震台网官方目录，展示最近地震的时间、地点、震级、深度与震中距（已发生目录，非实时预警）
+- 节点状态：多台 VPS 的 TCP 端口并发探活，显示在线与延迟（只反映端口可达性）
+- 短波传播：取 NOAA SWPC 的 F10.7、Kp、太阳风与 IMF Bz，按经验模型估算 80m–10m 各波段可通性，并列出 KiwiSDR 公共节点在线与占用人数
+- 到期看板：TLS 直连读证书到期日 + RDAP 查域名注册到期，临近到期标红
 - AI 助手（后台内，默认停用）：仅后台会话可用，后端代理调用 DeepSeek，页面不接触 API key，限长限条数并按 IP 限流；在后台「维护」页勾选启用并保存
 - 访问统计与最近访问日志
 - 200+ 套配色可选，深浅色跟随系统
@@ -70,6 +73,16 @@ python3 serve.py  # 默认监听 80，需要 root；改 PORT=8080 可免 root �
 | `EQ_LIMIT` | `10` | 前台展示地震条数 |
 | `EQ_MIN_MAG` | `0` | 最小震级过滤 |
 | `EQ_LOC` | `111.70,40.79` | 参照坐标（呼和浩特赛罕区），用于估算震中距 |
+| `NODES_FILE` | `nodes.json` | 节点清单，字段 name/host/port/note；缺失回落内置默认 |
+| `NODES_CACHE_TTL` | `30` | 节点探测结果缓存秒数 |
+| `NODES_TIMEOUT` | `3` | 单节点探测超时秒数 |
+| `SP_CACHE_TTL` | `600` | 传播参数缓存秒数 |
+| `SP_TZ_OFFSET` | `8` | 判定昼夜用的时区偏移 |
+| `KIWI_FILE` | `kiwi.json` | KiwiSDR 节点清单，字段 name/host/port |
+| `KIWI_CACHE_TTL` | `60` | KiwiSDR 探活缓存秒数 |
+| `KIWI_TIMEOUT` | `6` | 单节点探活超时秒数 |
+| `DOMAINS_FILE` | `domains.json` | 到期看板清单，字段 name/host/port/domain；host 留空只查域名到期 |
+| `DOM_CACHE_TTL` | `21600` | 到期信息缓存秒数 |
 | `IN_TRIGGER_TOKEN` | 空 | 触发 `/api/indexnow` 的令牌，留空则接口关闭 |
 | `IN_KEY` | 空 | IndexNow 密钥，根目录需放同名 `{key}.txt` |
 | `IN_SITE` | `https://example.com` | 站点地址，IndexNow 提交时用 |
