@@ -1,0 +1,53 @@
+name: 自动提 PR
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-pr:
+    name: 生成产物并提 PR
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 准备 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 生成/更新产物
+        run: |
+          # 这里是工作流自动维护的产物；需要换产物时只改这一步。
+          python scripts/gen_sitemap.py
+
+      - name: 检测变更并由 bot 提 PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "没有变更，跳过提 PR"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          BRANCH="bot/auto-artifact-${RUN_ID}"
+          git checkout -b "$BRANCH"
+          git add -A
+          git commit -m "chore: 机器人自动更新站点产物"
+          git push origin "$BRANCH"
+
+          gh pr create \
+            --title "chore: 机器人自动更新站点产物" \
+            --body "由「自动提 PR」工作流生成，检查无误后合入 main。" \
+            --base main \
+            --head "$BRANCH"

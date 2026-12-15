@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: |
-          python -m py_compile serve.py wd-watchdog.py
+          python -m py_compile serve.py wd-watchdog.py scripts/gen_sitemap.py
 
       - name: 校验 JSON 配置
         run: |
