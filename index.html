@@ -335,6 +335,10 @@
     .clock{display:none;}
     .weather .w-loc{display:none;}
   }
+
+  /* 站内一键翻译悬浮按钮（后台 modules.translate 开关控制显隐） */
+  #translate-btn{position:fixed;right:14px;bottom:18px;z-index:60;background:var(--acc);color:#fff;border:0;border-radius:999px;padding:10px 15px;font-size:13px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.18);font-family:inherit;display:none;}
+  #translate-btn:active{transform:scale(.96);}
 </style>
 </head>
 <body>
@@ -370,6 +374,8 @@
   <div id="forecast" class="forecast"></div>
 
   <main id="boards"></main>
+
+  <button id="translate-btn" type="button" title="站内中英互译" aria-label="站内中英互译">🌐 译 EN</button>
 
   <div class="empty" id="empty">没有匹配的链接</div>
 
@@ -695,6 +701,9 @@ function applySite(conf){
   const pr = document.getElementById("prop"); if(pr) pr.style.display = mods.propagation === false ? "none" : "";
   const dmc = document.getElementById("dom"); if(dmc) dmc.style.display = mods.domains === false ? "none" : "";
   const th = document.getElementById("thermal"); if(th) th.style.display = mods.thermal === false ? "none" : "";
+  const tb = document.getElementById("translate-btn");
+  if(tb) tb.style.display = mods.translate === true ? "" : "none";
+  if(mods.translate !== true) restoreTranslation();
   if(Array.isArray(conf.groups) && conf.groups.length){
     SECTIONS = conf.groups.map(g => ({
       icon: g.icon || "📁", title: g.title || "",
@@ -716,7 +725,85 @@ async function loadSite(){
     if(fp===_lastSiteFp) return;  // 配置未变，不重建、不打断当前浏览
     _lastSiteFp=fp;
     applySite(d.site); render(q.value);
+    if(TR_STATE.dir === "en") applyTranslation();
   }catch(e){}
+}
+
+// ====== 站内一键翻译（纯前端，微软免 key 端点；后台 modules.translate 开关控制）======
+const TR_ENDPOINT = "https://edge.microsoft.com/translate/translatetext";
+const TR_STATE = { dir: "zh", busy: false, orig: new Map(), cache: { "en": {}, "zh-Hans": {} } };
+const TR_SELECTORS = [".logo", "#announce", ".g-title", ".c-name", ".c-desc",
+  ".nd-title", ".sp-title", ".dm-title", ".eq-title", ".m-title", ".a-title", ".about-body p",
+  ".nd-src", ".sp-src", ".dm-src", ".eq-src", ".m-src", ".sp-sub"];
+const TR_SKIP = ".admin-link,.src-link,.wx-link";
+
+function trCollect(){
+  const out = [];
+  TR_SELECTORS.forEach(sel => {
+    document.querySelectorAll(sel).forEach(el => {
+      if(el.closest(TR_SKIP)) return;
+      const t = (el.textContent || "").trim();
+      if(!t) return;
+      out.push({ el, t });
+    });
+  });
+  return out;
+}
+
+async function trRequest(texts, to){
+  const uniq = [...new Set(texts)];
+  const cache = TR_STATE.cache[to] || (TR_STATE.cache[to] = {});
+  const miss = uniq.filter(t => !(t in cache));
+  if(miss.length){
+    // 不传 from：端点自动检测源语言；传 from=auto 会被拒 400
+    const q = new URLSearchParams({ to: to, isEnterpriseClient: "false" });
+    const r = await fetch(TR_ENDPOINT + "?" + q, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(miss)
+    });
+    if(!r.ok) throw new Error("translate http " + r.status);
+    const arr = await r.json();
+    miss.forEach((t, i) => {
+      const x = arr[i];
+      if(x && x.translations && x.translations[0]) cache[t] = x.translations[0].text;
+    });
+  }
+  return t => cache[t] || t;
+}
+
+async function applyTranslation(){
+  if(TR_STATE.busy) return;
+  TR_STATE.busy = true;
+  const btn = document.getElementById("translate-btn");
+  try{
+    const to = TR_STATE.dir === "zh" ? "zh-Hans" : "en";
+    const items = trCollect();
+    if(TR_STATE.dir === "en"){
+      items.forEach(({ el, t }) => { if(!TR_STATE.orig.has(el)) TR_STATE.orig.set(el, t); });
+    }
+    const lookup = await trRequest(items.map(x => x.t), to);
+    items.forEach(({ el, t }) => { el.textContent = lookup(t); });
+    if(btn) btn.textContent = TR_STATE.dir === "en" ? "🌐 译 中" : "🌐 译 EN";
+  }catch(e){
+    restoreTranslation();
+    if(btn) btn.textContent = "🌐 重试";
+  }finally{
+    TR_STATE.busy = false;
+  }
+}
+
+function restoreTranslation(){
+  TR_STATE.orig.forEach((t, el) => { el.textContent = t; });
+  TR_STATE.orig.clear();
+  const btn = document.getElementById("translate-btn");
+  if(btn) btn.textContent = "🌐 译 EN";
+}
+
+function toggleTranslate(){
+  TR_STATE.dir = TR_STATE.dir === "zh" ? "en" : "zh";
+  if(TR_STATE.dir === "zh"){ restoreTranslation(); return; }
+  applyTranslation();
 }
 const SITE_INTERVAL = 10 * 1000;  // 轮询兜底：SSE 不可用时每 10 秒同步一次
 
@@ -1374,7 +1461,8 @@ function routeByPath(){
   el.scrollIntoView({behavior:"smooth", block:"start"});
 }
 
-q.addEventListener("input", () => render(q.value));
+q.addEventListener("input", () => { render(q.value); if(TR_STATE.dir === "en") applyTranslation(); });
+document.getElementById("translate-btn").onclick = toggleTranslate;
 render("");
 loadSite();
 setInterval(loadSite, SITE_INTERVAL);

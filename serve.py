@@ -340,7 +340,8 @@ def _default_site():
         "announcement": "",
         "theme": "pink",
         "modules": {"weather": True, "music": True, "access": True, "earthquake": True,
-                     "nodes": True, "propagation": True, "domains": True, "thermal": True},
+                     "nodes": True, "propagation": True, "domains": True, "thermal": True,
+                     "translate": False},
         "groups": [
             {"id": "g1", "icon": "📡", "title": "无线电 / SDR", "links": [
                 {"id": "l1", "icon": "📡", "name": "just Jakob WebSDR", "url": "https://sdr2.justjakob.de/", "desc": "德国公开短波接收", "hidden": False, "pinned": False},
@@ -391,6 +392,7 @@ def _load_site():
                 for k in ("weather", "music", "access", "earthquake", "nodes",
                       "propagation", "domains", "thermal"):
                     site["modules"][k] = bool(mods.get(k, True))
+                site["modules"]["translate"] = bool(mods.get("translate", False))
             if isinstance(data.get("groups"), list):
                 site["groups"] = data["groups"]
     except FileNotFoundError:
@@ -451,6 +453,7 @@ def _clean_site(data):
         for k in ("weather", "music", "access", "earthquake", "nodes",
                       "propagation", "domains", "thermal"):
             out["modules"][k] = bool(mods.get(k, True))
+        out["modules"]["translate"] = bool(mods.get("translate", False))
     groups = []
     for g in data.get("groups", []) or []:
         if not isinstance(g, dict):
@@ -2438,6 +2441,7 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
       <label class="chk"><input type="checkbox" id="ap-mod-prop"> 短波传播</label>
       <label class="chk"><input type="checkbox" id="ap-mod-domains"> 到期看板</label>
       <label class="chk"><input type="checkbox" id="ap-mod-thermal"> 服务器温度</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-translate"> 站内翻译（中英互译）</label>
     </label>
     <div class="bar"><button class="act" id="save-appearance">保存外观</button></div>
   </div>
@@ -2698,6 +2702,7 @@ function fillAppearance(){
   document.getElementById("ap-mod-prop").checked=!!SITE.modules.propagation;
   document.getElementById("ap-mod-domains").checked=!!SITE.modules.domains;
   document.getElementById("ap-mod-thermal").checked=SITE.modules.thermal!==false;
+  document.getElementById("ap-mod-translate").checked=!!SITE.modules.translate;
 }
 async function saveAppearance(ev){
   const restore=busy(ev&&ev.currentTarget);
@@ -2706,7 +2711,7 @@ async function saveAppearance(ev){
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
   SITE.theme=document.getElementById("ap-theme").value;
-  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,access:document.getElementById("ap-mod-access").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked};
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,access:document.getElementById("ap-mod-access").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,translate:document.getElementById("ap-mod-translate").checked};
   try{
     const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
     if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));
