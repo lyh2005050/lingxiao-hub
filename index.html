@@ -702,7 +702,7 @@ function applySite(conf){
   const dmc = document.getElementById("dom"); if(dmc) dmc.style.display = mods.domains === false ? "none" : "";
   const th = document.getElementById("thermal"); if(th) th.style.display = mods.thermal === false ? "none" : "";
   const tb = document.getElementById("translate-btn");
-  if(tb) tb.style.display = mods.translate === true ? "" : "none";
+  if(tb) tb.style.display = mods.translate === true ? "block" : "none";
   if(mods.translate !== true) restoreTranslation();
   if(Array.isArray(conf.groups) && conf.groups.length){
     SECTIONS = conf.groups.map(g => ({
