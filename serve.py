@@ -28,8 +28,8 @@ from urllib.parse import urlparse
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("PORT", "80"))
 HOST = os.environ.get("HOST", "::")
-# 额外 HTTP 口子：公网映射 24731→8090；置 0 可关闭
-EXTRA_HTTP_PORT = int(os.environ.get("EXTRA_HTTP_PORT", "8090"))
+# 额外 HTTPS 口子：公网映射 24731→8090；置 0 可关闭
+EXTRA_HTTPS_PORT = int(os.environ.get("EXTRA_HTTPS_PORT", "8090"))
 
 # 维护模式：开启后所有请求返回 maintenance.html（503）；置 0 或改 False 即恢复原站
 MAINTENANCE = os.environ.get("MAINTENANCE", "0") == "1"
@@ -2691,29 +2691,35 @@ def main():
     print("dashy http on %s:%d" % (HOST, PORT))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
-    # 额外 HTTP 端口 8090（公网映射 24731→8090）；起不来不影响主站
-    if EXTRA_HTTP_PORT > 0:
-        try:
-            extrad = _make_server(HOST, EXTRA_HTTP_PORT)
-            print("dashy extra http on %s:%d" % (HOST, EXTRA_HTTP_PORT))
-            threading.Thread(target=extrad.serve_forever, daemon=True).start()
-        except Exception as e:
-            print("dashy extra http %d failed: %r" % (EXTRA_HTTP_PORT, e))
-
-    # HTTPS 443：证书/私钥存在才启用；缺失则只跑 HTTP，不影响面板
+    # TLS 上下文：证书/私钥存在才启用；443 与额外 HTTPS 端口共用
     cert = os.environ.get("TLS_CERT", os.path.join(BASE_DIR, "cert", "fullchain.pem"))
     key = os.environ.get("TLS_KEY", os.path.join(BASE_DIR, "cert", "privkey.pem"))
+    ctx = None
     if os.path.exists(cert) and os.path.exists(key):
         try:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(cert, key)
+        except Exception as e:
+            print("dashy tls ctx failed: %r" % (e,))
+    else:
+        print("TLS cert/key missing, https disabled")
+
+    if ctx is not None:
+        try:
             httpsd = _make_server(HOST, 443, ctx)
             print("dashy https on %s:443" % HOST)
             threading.Thread(target=httpsd.serve_forever, daemon=True).start()
         except Exception as e:
-            print("dashy https failed, http only: %r" % (e,))
-    else:
-        print("TLS cert/key missing, https disabled")
+            print("dashy https 443 failed: %r" % (e,))
+
+        # 额外 HTTPS 端口 8090（公网映射 24731→8090）；起不来不影响主站
+        if EXTRA_HTTPS_PORT > 0:
+            try:
+                extrad = _make_server(HOST, EXTRA_HTTPS_PORT, ctx)
+                print("dashy extra https on %s:%d" % (HOST, EXTRA_HTTPS_PORT))
+                threading.Thread(target=extrad.serve_forever, daemon=True).start()
+            except Exception as e:
+                print("dashy extra https %d failed: %r" % (EXTRA_HTTPS_PORT, e))
 
     threading.Event().wait()
 
