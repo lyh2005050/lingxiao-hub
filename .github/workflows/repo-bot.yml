@@ -1,0 +1,36 @@
+name: 仓库机器人
+
+on:
+  issues:
+    types: [opened]
+  pull_request:
+    types: [opened]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  welcome-issue:
+    name: 欢迎新建 Issue
+    if: github.event_name == 'issues'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 留言欢迎
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+        run: |
+          gh issue comment "${ISSUE_URL}" --body "👋 感谢反馈！维护者看到后会尽快回复。附上站点地址、截图和复现步骤，处理会更高效。"
+
+  welcome-pr:
+    name: 欢迎新建 PR
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 留言欢迎
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          gh pr comment "${PR_URL}" --body "👋 欢迎提交 PR！等「仓库检查机器人」跑完、检查通过后就可以合入。"

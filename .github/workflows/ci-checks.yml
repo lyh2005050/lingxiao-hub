@@ -1,0 +1,63 @@
+name: 仓库检查机器人
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: 语法 / 配置 / 资源检查
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 校验 Python 语法
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          python -m py_compile serve.py wd-watchdog.py
+
+      - name: 校验 JSON 配置
+        run: |
+          for f in domains.json kiwi.json site.json; do
+            python -m json.tool "$f" > /dev/null && echo "OK $f"
+          done
+
+      - name: 校验 Shell 脚本
+        run: |
+          bash -n deploy.sh watchdog-check.sh && echo "shell 语法 OK"
+
+      - name: 校验前端内联 JS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: |
+          python - <<'PY'
+          import re, pathlib, sys
+          src = pathlib.Path("index.html").read_text(encoding="utf-8")
+          scripts = re.findall(r"<script>(.*?)</script>", src, re.S)
+          if not scripts:
+              sys.exit("index.html 未找到内联脚本")
+          pathlib.Path("/tmp/front.js").write_text("\n;\n".join(scripts), encoding="utf-8")
+          print(f"提取 {len(scripts)} 段脚本")
+          PY
+          node --check /tmp/front.js && echo "前端 JS 语法 OK"
+
+      - name: 检查本地引用资源是否存在
+        run: |
+          set -e
+          grep -ohE '(href|src)="[^"]+"' index.html maintenance.html | \
+            sed -E 's/(href|src)="([^"]+)"/\2/' | \
+            grep -E '\.(css|js|woff2?|png|svg|ico|html)$' | \
+            grep -vE '^(https?:|//|/|#)' | \
+            sort -u | while read -r p; do
+              [ -e "$p" ] || { echo "缺失资源: $p"; exit 1; }
+            done
+          echo "本地资源检查 OK"
