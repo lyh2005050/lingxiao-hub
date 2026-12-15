@@ -3,4 +3,4 @@ Allow: /
 Disallow: /api/
 Disallow: /admin/
 
-Sitemap: https://629.chenfei.tech/sitemap.xml
+Sitemap: https://629.pw0769.site/sitemap.xml
