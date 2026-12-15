@@ -37,6 +37,7 @@ MAINTENANCE_PAGE = os.path.join(BASE_DIR, "maintenance.html")
 
 # 定时维护系统：窗口配置持久化到本地 JSON，后台可改；时间均按北京时间(UTC+8)
 MAINTAIN_CONF = os.path.join(BASE_DIR, "maintain.json")
+PREWARM_CONF = os.path.join(BASE_DIR, "prewarm.json")
 _BJ_TZ = timezone(timedelta(hours=8))
 _mt_lock = threading.Lock()
 
@@ -244,6 +245,33 @@ def _save_mt_conf(conf):
     os.replace(tmp, MAINTAIN_CONF)
 
 
+# ---- 上游预热：开关持久化 + 运行状态 ----
+def _load_prewarm_conf():
+    conf = {"enabled": True}
+    try:
+        with open(PREWARM_CONF, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            conf["enabled"] = bool(data.get("enabled", True))
+    except FileNotFoundError:
+        _save_prewarm_conf(conf)
+    except Exception:
+        pass
+    return conf
+
+
+def _save_prewarm_conf(conf):
+    conf["updated_at"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
+    tmp = PREWARM_CONF + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(conf, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, PREWARM_CONF)
+
+
+_pw_lock = threading.Lock()
+_pw_state = {"enabled": True, "last_run": 0, "running": False, "results": {}}
+
+
 def _mt_active(conf):
     """当前是否处于维护：静态开关 > 手动开关 > 定时窗口命中。"""
     if MAINTENANCE:
@@ -312,7 +340,7 @@ def _default_site():
         "announcement": "",
         "theme": "pink",
         "modules": {"weather": True, "music": True, "access": True, "earthquake": True,
-                     "nodes": True, "propagation": True, "domains": True},
+                     "nodes": True, "propagation": True, "domains": True, "thermal": True},
         "groups": [
             {"id": "g1", "icon": "📡", "title": "无线电 / SDR", "links": [
                 {"id": "l1", "icon": "📡", "name": "just Jakob WebSDR", "url": "https://sdr2.justjakob.de/", "desc": "德国公开短波接收", "hidden": False, "pinned": False},
@@ -361,7 +389,7 @@ def _load_site():
             mods = data.get("modules")
             if isinstance(mods, dict):
                 for k in ("weather", "music", "access", "earthquake", "nodes",
-                      "propagation", "domains"):
+                      "propagation", "domains", "thermal"):
                     site["modules"][k] = bool(mods.get(k, True))
             if isinstance(data.get("groups"), list):
                 site["groups"] = data["groups"]
@@ -421,7 +449,7 @@ def _clean_site(data):
     mods = data.get("modules")
     if isinstance(mods, dict):
         for k in ("weather", "music", "access", "earthquake", "nodes",
-                      "propagation", "domains"):
+                      "propagation", "domains", "thermal"):
             out["modules"][k] = bool(mods.get(k, True))
     groups = []
     for g in data.get("groups", []) or []:
@@ -519,7 +547,7 @@ DOMAINS_FILE = os.environ.get("DOMAINS_FILE", os.path.join(os.path.dirname(os.pa
 DOM_CACHE_TTL = int(os.environ.get("DOM_CACHE_TTL", "21600"))  # 到期信息变化慢，6 小时缓存
 DOM_RDAP = os.environ.get("DOM_RDAP", "https://rdap.org/domain/")
 DOM_DEFAULT = [
-    {"name": "凌霄中枢", "host": "629.chenfei.tech", "port": 443, "domain": "chenfei.tech"},
+    {"name": "凌霄中枢", "host": "629.pw0769.site", "port": 443, "domain": "pw0769.site"},
     {"name": "wch1.top", "host": "", "port": 0, "domain": "wch1.top"},
 ]
 
@@ -1418,6 +1446,86 @@ def get_domains():
             return {"ok": False, "error": "到期信息暂不可用", "items": []}
 
 
+# ---- 本机温度采集：读 /sys/class/hwmon，容器/虚拟机可能不透传 ----
+_THERM_CACHE_TTL = 1
+_therm_lock = threading.Lock()
+_therm_cache = {"data": None, "ts": 0}
+
+
+def _read_hwmon():
+    """遍历 hwmon 设备读取温度通道；返回 [{chip,label,temp,crit,max}]。"""
+    items = []
+    base = "/sys/class/hwmon"
+    if not os.path.isdir(base):
+        return items
+    for dev in sorted(os.listdir(base)):
+        devp = os.path.join(base, dev)
+        try:
+            if not os.path.isdir(devp):
+                continue
+            name = ""
+            np = os.path.join(devp, "name")
+            if os.path.isfile(np):
+                name = open(np, encoding="utf-8").read().strip()
+            for fn in sorted(os.listdir(devp)):
+                m = re.match(r"temp(\d+)_input$", fn)
+                if not m:
+                    continue
+                try:
+                    temp = round(int(open(os.path.join(devp, fn)).read().strip()) / 1000.0, 1)
+                except Exception:
+                    continue
+                num = m.group(1)
+                label = ""
+                lp = os.path.join(devp, "temp%s_label" % num)
+                if os.path.isfile(lp):
+                    label = open(lp, encoding="utf-8").read().strip()
+                crit = maxv = None
+                cp = os.path.join(devp, "temp%s_crit" % num)
+                if os.path.isfile(cp):
+                    try:
+                        crit = round(int(open(cp).read().strip()) / 1000.0, 1)
+                    except Exception:
+                        crit = None
+                mp = os.path.join(devp, "temp%s_max" % num)
+                if os.path.isfile(mp):
+                    try:
+                        maxv = round(int(open(mp).read().strip()) / 1000.0, 1)
+                    except Exception:
+                        maxv = None
+                items.append({"chip": name, "label": label or ("temp" + num),
+                               "temp": temp, "crit": crit, "max": maxv})
+        except Exception:
+            continue
+    return items
+
+
+def get_thermal():
+    """汇总 CPU 封装/各核心与板载(网卡)温度；1 秒缓存；读不到则 available=False。"""
+    now = time.time()
+    with _therm_lock:
+        if _therm_cache["data"] and now - _therm_cache["ts"] < _THERM_CACHE_TTL:
+            return _therm_cache["data"]
+    items = _read_hwmon()
+    cpu = [x for x in items if x["chip"] == "coretemp"]
+    net = [x for x in items if x["chip"] != "coretemp"]
+    pkg = next((x["temp"] for x in cpu if "Package" in x["label"]), None)
+    cores = [{"label": x["label"], "temp": x["temp"]}
+             for x in cpu if "Core" in x["label"]]
+    cpu_max = max([x["temp"] for x in cores], default=None)
+    data = {
+        "ok": True, "available": bool(items),
+        "cpu": {"package": pkg, "cores": cores, "max": cpu_max},
+        "network": [{"label": x["label"], "temp": x["temp"], "crit": x["crit"]} for x in net],
+        "sensors": items,
+        "ts": int(now),
+    }
+    with _therm_lock:
+        _therm_cache["data"] = data
+        _therm_cache["ts"] = now
+    return data
+
+
 # ---- Jamendo 独立音乐：只读代理（CC 授权曲库）；client_id 留空时返回待配置占位 ----
 JM_CLIENT_ID = os.environ.get("JM_CLIENT_ID", "")
 JM_HOST = os.environ.get("JM_HOST", "api.jamendo.com")
@@ -1830,6 +1938,14 @@ class Handler(BaseHTTPRequestHandler):
                 busy = True
             self._send_json(200, {"ok": True, "busy": busy, "results": cached})
             return
+
+        if path == "/api/admin/prewarm":
+            ok, _ = self._mt_auth(q)
+            if not ok:
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            self._send_json(200, {"ok": True, "status": _prewarm_status()})
+            return
         if path == "/api/admin/logs":
             ok, _ = self._mt_auth(q)
             if not ok:
@@ -1924,6 +2040,12 @@ class Handler(BaseHTTPRequestHandler):
             with _dom_lock:
                 self._send_json(200, dict(_dom_stat))
             return
+        if path == "/api/thermal":
+            try:
+                self._send_json(200, get_thermal())
+            except Exception:
+                self._send_json(502, {"ok": False, "available": False, "error": "thermal"})
+            return
         if path == "/api/music":
             q = urllib.parse.parse_qs(urlparse(self.path).query)
             search = q.get("q", [""])[0].strip() or None
@@ -1984,6 +2106,8 @@ class Handler(BaseHTTPRequestHandler):
         ext = os.path.splitext(target)[1].lower()
         if ext in (".html", ".htm"):
             cache = "public, max-age=60"
+        elif os.path.basename(target) in ("robots.txt", "sitemap.xml"):
+            cache = "public, max-age=300"
         elif ext in (".xml", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".otf"):
             cache = "public, max-age=86400"
         else:
@@ -2129,6 +2253,30 @@ class Handler(BaseHTTPRequestHandler):
                 _in_last.update({"ts": time.time(), **res})
             _admin_log("indexnow", "ip=%s ok=%s" % (self._client_ip(), res.get("ok")))
             self._send_json(200 if res.get("ok") else 502, res)
+            return
+
+        if path == "/api/admin/prewarm":
+            data = self._read_json()
+            if data is not None and "enabled" in data:
+                enabled = bool(data.get("enabled"))
+                conf = _load_prewarm_conf()
+                conf["enabled"] = enabled
+                with _pw_lock:
+                    _save_prewarm_conf(conf)
+                    _pw_state["enabled"] = enabled
+                _admin_log("prewarm-set", "ip=%s enabled=%s" % (self._client_ip(), enabled))
+            self._send_json(200, {"ok": True, "status": _prewarm_status()})
+            return
+
+        if path == "/api/admin/prewarm/run":
+            def _run_pw():
+                try:
+                    _prewarm_once()
+                except Exception:
+                    import traceback
+                    traceback.print_exc()
+            threading.Thread(target=_run_pw, daemon=True).start()
+            self._send_json(200, {"ok": True, "started": True})
             return
 
         self._send_json(404, {"ok": False, "error": "not found"})
@@ -2289,6 +2437,7 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
       <label class="chk"><input type="checkbox" id="ap-mod-nodes"> 节点状态</label>
       <label class="chk"><input type="checkbox" id="ap-mod-prop"> 短波传播</label>
       <label class="chk"><input type="checkbox" id="ap-mod-domains"> 到期看板</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-thermal"> 服务器温度</label>
     </label>
     <div class="bar"><button class="act" id="save-appearance">保存外观</button></div>
   </div>
@@ -2311,6 +2460,20 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
     <div class="bar"><button class="ghost" id="btn-indexnow">立即提交</button>
     <a class="ghost" href="/api/admin/export" download="dashy-backup.json">⬇ 导出配置备份</a></div>
     <div class="msg" id="in-msg"></div>
+  </div>
+  <div class="card">
+    <b>🔥 上游缓存预热</b>
+    <label class="row"><input type="checkbox" id="pw-enabled"> 启用后台自动预热（缓存将过期时主动刷新，避免访客冷启动）</label>
+    <div class="bar">
+      <button class="ghost" id="btn-pw-run">立即预热一轮</button>
+      <span class="note" id="pw-last"></span>
+    </div>
+    <div id="pw-box" class="empty">加载中…</div>
+    <div class="msg" id="pw-msg"></div>
+  </div>
+  <div class="card">
+    <b>🌡️ 服务器温度（详细）</b>
+    <div id="th-box" class="empty">加载中…</div>
   </div>
   <div class="card"><b>操作日志</b><div class="log" id="op-logs">加载中…</div></div>
 </section>
@@ -2534,6 +2697,7 @@ function fillAppearance(){
   document.getElementById("ap-mod-nodes").checked=!!SITE.modules.nodes;
   document.getElementById("ap-mod-prop").checked=!!SITE.modules.propagation;
   document.getElementById("ap-mod-domains").checked=!!SITE.modules.domains;
+  document.getElementById("ap-mod-thermal").checked=SITE.modules.thermal!==false;
 }
 async function saveAppearance(ev){
   const restore=busy(ev&&ev.currentTarget);
@@ -2542,7 +2706,7 @@ async function saveAppearance(ev){
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
   SITE.theme=document.getElementById("ap-theme").value;
-  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,access:document.getElementById("ap-mod-access").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked};
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,access:document.getElementById("ap-mod-access").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked};
   try{
     const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
     if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));
@@ -2610,6 +2774,84 @@ async function loadLogs(){
   }catch(e){document.getElementById("op-logs").textContent="日志加载失败";}
 }
 
+// ===== 服务器温度（详细） =====
+function thColorAdmin(t){
+  if(t==null) return "var(--sub)";
+  if(t<45) return "#35c26f";
+  if(t<60) return "#e08a3a";
+  return "#d9433a";
+}
+async function loadThermalAdmin(){
+  const box=document.getElementById("th-box");
+  try{
+    const {data}=await apiFetch("/api/thermal");
+    if(!data||data.ok===false||!data.available){ box.innerHTML='<div class="empty">温度传感器不可用</div>'; return; }
+    const c=data.cpu||{}, n=data.network||[];
+    const rows=[["CPU 封装", c.package, null]];
+    (c.cores||[]).forEach(x=>rows.push([x.label, x.temp, null]));
+    n.forEach(x=>rows.push([x.label||"网卡", x.temp, x.crit]));
+    box.innerHTML='<table><tr><th>探头</th><th>温度</th><th>临界线</th></tr>'+
+      rows.map(r=>'<tr><td>'+esc(r[0])+'</td><td style="color:'+thColorAdmin(r[1])+';font-weight:700">'+(r[1]==null?"—":r[1]+" °C")+'</td><td>'+(r[2]==null?"—":r[2]+" °C")+'</td></tr>').join("")+'</table>';
+  }catch(e){ box.innerHTML='<div class="empty">温度加载失败：'+esc(e.message||"")+'</div>'; }
+}
+
+// ===== 上游预热 =====
+function fmtAge(age){
+  if(age==null) return "无缓存";
+  if(age<60) return age+" 秒前";
+  return Math.floor(age/60)+" 分前";
+}
+function fmtRun(ts){
+  if(!ts) return "尚未预热";
+  const d=new Date(ts*1000), p=n=>String(n).padStart(2,"0");
+  return p(d.getHours())+":"+p(d.getMinutes())+":"+p(d.getSeconds());
+}
+function renderPrewarm(st){
+  document.getElementById("pw-enabled").checked=!!st.enabled;
+  document.getElementById("pw-last").textContent=(st.running?"正在预热…":"上次预热 "+fmtRun(st.last_run));
+  const box=document.getElementById("pw-box");
+  if(!st.items||!st.items.length){box.innerHTML='<div class="empty">暂无数据</div>';return;}
+  box.innerHTML='<table><tr><th>上游</th><th>状态</th><th>缓存年龄</th><th>上次结果</th></tr>'+
+    st.items.map(it=>{
+      let tag;
+      if(!it.cached) tag='<span class="l-status idle">无缓存</span>';
+      else if(it.fresh) tag='<span class="l-status ok">热</span>';
+      else tag='<span class="l-status bad">凉</span>';
+      let res;
+      if(it.ok==null) res='<span class="l-status idle">—</span>';
+      else if(it.ok) res='<span class="l-status ok">✅ '+esc(it.source||"ok")+'</span>';
+      else res='<span class="l-status bad">❌ '+esc(it.err||"失败")+'</span>';
+      return '<tr><td>'+esc(it.label)+'</td><td>'+tag+'</td><td>'+fmtAge(it.age)+' / '+it.ttl+'s</td><td>'+res+'</td></tr>';
+    }).join("")+'</table>';
+}
+async function loadPrewarm(){
+  try{
+    const {data}=await apiFetch("/api/admin/prewarm");
+    if(data&&data.ok) renderPrewarm(data.status);
+  }catch(e){document.getElementById("pw-box").innerHTML='<div class="empty">加载失败：'+esc(e.message||"")+'</div>';}
+}
+document.getElementById("pw-enabled").onchange=async(ev)=>{
+  const enabled=ev.currentTarget.checked;
+  try{
+    const {data}=await apiFetch("/api/admin/prewarm",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({enabled})});
+    if(data&&data.ok){document.getElementById("pw-msg").textContent=enabled?"自动预热已开启":"自动预热已关闭";renderPrewarm(data.status);}
+    else document.getElementById("pw-msg").textContent="保存失败";
+  }catch(e){document.getElementById("pw-msg").textContent="保存失败："+e.message;}
+};
+document.getElementById("btn-pw-run").onclick=async(ev)=>{
+  const restore=busy(ev&&ev.currentTarget,"预热中…");
+  document.getElementById("pw-msg").textContent="已发起预热，后台执行中…";
+  try{
+    await apiFetch("/api/admin/prewarm/run",{method:"POST"});
+    for(let i=0;i<12;i++){
+      await new Promise(x=>setTimeout(x,1500));
+      const {data}=await apiFetch("/api/admin/prewarm");
+      if(data&&data.ok){renderPrewarm(data.status); if(!data.status.running){document.getElementById("pw-msg").textContent="预热完成";break;}}
+    }
+  }catch(e){document.getElementById("pw-msg").textContent="触发失败："+e.message;}
+  restore();
+};
+
 // ===== 维护 =====
 function renderMt(){
   document.getElementById("enabled").checked=MT.enabled;
@@ -2661,7 +2903,7 @@ async function init(){
   applyAdminTheme(SITE.theme);
   fillThemeSelect();
   renderLinks(); fillAppearance();
-  loadMt(); loadStats(); loadLogs();
+  loadMt(); loadStats(); loadLogs(); loadPrewarm(); loadThermalAdmin();
 }
 init();
 </script></body></html>"""
@@ -2681,11 +2923,101 @@ def _make_server(bind, port, ctx=None):
     raise last
 
 
+_PW_JOBS = [
+    ("weather", "天气", lambda: get_weather()),
+    ("eq", "地震", lambda: get_earthquakes()),
+    ("music", "音乐榜单", lambda: get_music(None)),
+    ("prop", "短波传播", lambda: get_propagation()),
+    ("nodes", "节点探测", lambda: get_nodes()),
+    ("kiwi", "KiwiSDR", lambda: get_kiwi()),
+    ("domains", "到期看板", lambda: get_domains()),
+]
+
+
+def _prewarm_once():
+    """跑一轮上游预热：逐项调用并记录结果；已在跑则直接返回。"""
+    results = {}
+    with _pw_lock:
+        if _pw_state["running"]:
+            return results
+        _pw_state["running"] = True
+    try:
+        for name, _label, fn in _PW_JOBS:
+            t0 = time.time()
+            try:
+                out = fn()
+                results[name] = {"ok": True, "source": out.get("source", "?"),
+                                 "err": "", "ms": round((time.time() - t0) * 1000)}
+            except Exception as e:
+                results[name] = {"ok": False, "source": "?",
+                                 "err": "%s: %s" % (type(e).__name__, str(e)[:80]),
+                                 "ms": round((time.time() - t0) * 1000)}
+            time.sleep(1.5)
+        with _pw_lock:
+            _pw_state["last_run"] = time.time()
+            _pw_state["results"] = results
+    finally:
+        with _pw_lock:
+            _pw_state["running"] = False
+    return results
+
+
+def _prewarm_status():
+    """汇总各上游缓存年龄、新鲜度与上次预热结果，供后台展示。"""
+    now = time.time()
+
+    def _age(ent):
+        if isinstance(ent, dict) and ent.get("ts"):
+            return now - ent["ts"]
+        return None
+
+    spec = [
+        ("weather", "天气", lambda: _qw_cache.get(QW_LOC), QW_CACHE_TTL),
+        ("eq", "地震", lambda: _eq_cache, EQ_CACHE_TTL),
+        ("music", "音乐榜单", lambda: _jm_cache, JM_CACHE_TTL),
+        ("prop", "短波传播", lambda: _sp_cache, SP_CACHE_TTL),
+        ("nodes", "节点探测", lambda: _nodes_cache, NODES_CACHE_TTL),
+        ("kiwi", "KiwiSDR", lambda: _kiwi_cache, KIWI_CACHE_TTL),
+        ("domains", "到期看板", lambda: _dom_cache, DOM_CACHE_TTL),
+    ]
+    with _pw_lock:
+        res = dict(_pw_state["results"])
+        last_run = _pw_state["last_run"]
+        running = _pw_state["running"]
+    items = []
+    for name, label, ent_fn, ttl in spec:
+        ent = ent_fn()
+        age = _age(ent)
+        r = res.get(name, {})
+        items.append({
+            "name": name, "label": label, "ttl": ttl,
+            "age": None if age is None else round(age),
+            "fresh": age is not None and age < ttl,
+            "cached": age is not None,
+            "ok": r.get("ok"), "err": r.get("err", ""), "source": r.get("source", ""),
+        })
+    return {"enabled": _load_prewarm_conf().get("enabled", True),
+            "last_run": last_run, "running": running, "items": items}
+
+
+def _prewarm_loop():
+    """后台预热线程：开关开启时周期主动回源刷新缓存，避免用户首请求冷启动。"""
+    time.sleep(5)
+    while True:
+        try:
+            if _load_prewarm_conf().get("enabled", True):
+                _prewarm_once()
+        except Exception as e:
+            print("prewarm loop failed: %r" % (e,))
+        time.sleep(30)
+
+
 def main():
     # systemd 看门狗：后台线程周期喂狗；超时未喂由 systemd 杀掉重启
     wd_sec = int(os.environ.get("WATCHDOG_SEC", "30"))
     threading.Thread(target=_watchdog_loop, args=(max(5, wd_sec // 3),), daemon=True).start()
     threading.Thread(target=_indexnow_worker, daemon=True).start()
+    threading.Thread(target=_prewarm_loop, daemon=True).start()
 
     httpd = _make_server(HOST, PORT)
     print("dashy http on %s:%d" % (HOST, PORT))

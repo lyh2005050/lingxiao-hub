@@ -386,6 +386,19 @@
     </div>
   </section>
 
+  <section id="thermal" class="nd open">
+    <div class="nd-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="nd-icon">🌡️</span>
+      <span class="nd-title">服务器温度</span>
+      <span class="nd-count" id="th-count"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="nd-body">
+      <div class="now-grid" id="th-grid"></div>
+      <div class="nd-src">读取本机硬件传感器（CPU 核心 / 板载网卡），每秒刷新；虚拟机若未透传传感器则显示不可用。</div>
+    </div>
+  </section>
+
   <section id="prop" class="sp open">
     <div class="sp-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="sp-icon">📶</span>
@@ -482,8 +495,6 @@
     </div>
     <div class="beian">
       <a href="/admin/maintain">🛠️ 维护后台</a>
-      <span class="sep">·</span>
-      <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">桂ICP备2025060626号-1</a>
     </div>
   </footer>
 </div>
@@ -683,6 +694,7 @@ function applySite(conf){
   const nd = document.getElementById("nodes"); if(nd) nd.style.display = mods.nodes === false ? "none" : "";
   const pr = document.getElementById("prop"); if(pr) pr.style.display = mods.propagation === false ? "none" : "";
   const dmc = document.getElementById("dom"); if(dmc) dmc.style.display = mods.domains === false ? "none" : "";
+  const th = document.getElementById("thermal"); if(th) th.style.display = mods.thermal === false ? "none" : "";
   if(Array.isArray(conf.groups) && conf.groups.length){
     SECTIONS = conf.groups.map(g => ({
       icon: g.icon || "📁", title: g.title || "",
@@ -1148,6 +1160,39 @@ async function loadNodes(){
 }
 loadNodes();
 setInterval(loadNodes, 60*1000);
+
+// ====== 服务器温度 ======
+function thColor(t){
+  if(t==null) return "var(--sub)";
+  if(t<45) return "#35c26f";
+  if(t<60) return "#e08a3a";
+  return "#d9433a";
+}
+function renderThermal(d){
+  const grid=document.getElementById("th-grid");
+  if(!grid) return;
+  if(!d || d.ok===false || !d.available){
+    grid.innerHTML='<div class="nw-cell"><div class="nw-label">温度传感器</div><div class="nw-val">不可用</div></div>';
+    return;
+  }
+  const c=d.cpu||{}, n=d.network||[];
+  const cells=[["CPU 封装", c.package], ["CPU 最高核心", c.max]];
+  n.forEach(x=>cells.push([x.label||"网卡", x.temp]));
+  grid.innerHTML=cells.map(function(c){
+    const v=c[1]==null?"—":c[1];
+    return '<div class="nw-cell"><div class="nw-label">'+esc(c[0])+'</div>'+
+      '<div class="nw-val" style="color:'+thColor(c[1])+'">'+v+'<small> °C</small></div></div>';
+  }).join("");
+}
+async function loadThermal(){
+  try{
+    const r=await fetch("/api/thermal");
+    if(!r.ok) throw new Error("http "+r.status);
+    renderThermal(await r.json());
+  }catch(e){ renderThermal({ok:false}); }
+}
+loadThermal();
+setInterval(loadThermal, 1000);
 
 // ====== 短波传播 · 太阳与电离层 ======
 function spFill(s){
