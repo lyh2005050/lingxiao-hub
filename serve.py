@@ -54,7 +54,7 @@ SITE_CONF = os.path.join(BASE_DIR, "site.json")
 ADMIN_CONF = os.path.join(BASE_DIR, "admin.json")
 ADMIN_LOG = os.path.join(BASE_DIR, "admin.log")
 
-# 静态资源对外白名单：只允许这些扩展名直接被 HTTP 读取；其余（配置/源码/日志/凭据）一律不对外返回内容
+# 静态资源对外白名单：只允许这些扩展名直接被 HTTP 读取；其余（配置/源码/日志/凭据）一律 404
 _PUBLIC_EXT = {
     ".html", ".htm", ".css", ".js", ".mjs",
     ".woff", ".woff2", ".ttf", ".otf",
@@ -1886,7 +1886,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/maintain":
             ok, conf = self._mt_auth(q)
             if not ok:
-                self._send_json(200, {"ok": False, "error": "forbidden"})
+                self._send_json(403, {"ok": False, "error": "forbidden"})
                 return
             self._send_json(200, {
                 "ok": True, "active": _mt_active(conf),
@@ -1904,7 +1904,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/site":
             ok, _ = self._mt_auth(q)
             if not ok:
-                self._send_json(200, {"ok": False, "error": "forbidden"})
+                self._send_json(403, {"ok": False, "error": "forbidden"})
                 return
             with _site_lock:
                 self._send_json(200, {"ok": True, "site": _load_site()})
@@ -1912,14 +1912,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/stats":
             ok, _ = self._mt_auth(q)
             if not ok:
-                self._send_json(200, {"ok": False, "error": "forbidden"})
+                self._send_json(403, {"ok": False, "error": "forbidden"})
                 return
             self._send_json(200, {"ok": True, "stats": self._site_stats()})
             return
         if path == "/api/admin/check-links":
             ok, _ = self._mt_auth(q)
             if not ok:
-                self._send_json(200, {"ok": False, "error": "forbidden"})
+                self._send_json(403, {"ok": False, "error": "forbidden"})
                 return
             with _probe_lock:
                 busy = _probe_busy
@@ -1942,14 +1942,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/prewarm":
             ok, _ = self._mt_auth(q)
             if not ok:
-                self._send_json(200, {"ok": False, "error": "forbidden"})
+                self._send_json(403, {"ok": False, "error": "forbidden"})
                 return
             self._send_json(200, {"ok": True, "status": _prewarm_status()})
             return
         if path == "/api/admin/logs":
             ok, _ = self._mt_auth(q)
             if not ok:
-                self._send_json(200, {"ok": False, "error": "forbidden"})
+                self._send_json(403, {"ok": False, "error": "forbidden"})
                 return
             lines = []
             try:
@@ -1963,7 +1963,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/export":
             ok, _ = self._mt_auth(q)
             if not ok:
-                self._send_json(200, {"ok": False, "error": "forbidden"})
+                self._send_json(403, {"ok": False, "error": "forbidden"})
                 return
             with _site_lock:
                 site = _load_site()
@@ -2072,7 +2072,7 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(urlparse(self.path).query)
             tok = q.get("token", [""])[0]
             if tok != IN_TRIGGER_TOKEN:
-                self._send_json(200, {"ok": False, "error": "forbidden"})
+                self._send_json(403, {"ok": False, "error": "forbidden"})
                 return
             res = indexnow_submit()
             with _in_lock:
@@ -2090,15 +2090,15 @@ class Handler(BaseHTTPRequestHandler):
             rel = path.lstrip("/")
             target = os.path.normpath(os.path.join(BASE_DIR, rel))
             if target != BASE_DIR and not target.startswith(BASE_DIR + os.sep):
-                self._send(200, b"", "text/plain; charset=utf-8")
+                self._send(403, b"forbidden", "text/plain; charset=utf-8")
                 return
         if not _is_public_static(target):
-            self._send(200, b"", "text/plain; charset=utf-8")
+            self._send(404, b"not found", "text/plain; charset=utf-8")
             return
         if os.path.isdir(target):
             target = os.path.join(target, "index.html")
         if not os.path.isfile(target):
-            self._send(200, b"", "text/plain; charset=utf-8")
+            self._send(404, b"not found", "text/plain; charset=utf-8")
             return
         ctype = mimetypes.guess_type(target)[0] or "application/octet-stream"
         if ctype.startswith(("text/", "image/svg")) or "html" in ctype:
@@ -2182,7 +2182,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         ok, conf = self._mt_auth(q)
         if not ok:
-            self._send_json(200, {"ok": False, "error": "forbidden"})
+            self._send_json(403, {"ok": False, "error": "forbidden"})
             return
 
         if path == "/api/admin/maintain":
@@ -2279,7 +2279,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "started": True})
             return
 
-        self._send_json(200, {"ok": False})
+        self._send_json(404, {"ok": False, "error": "not found"})
 
 
 def _render_login_page():
@@ -2502,10 +2502,10 @@ async function apiFetch(url, opts){
   let r;
   try{ r=await fetch(url,opts); }
   catch(e){ throw new Error("网络超时，请重试"); }
+  if(r.status===401||r.status===403){ location.href="/admin/maintain"; throw new Error("登录已失效"); }
   let data=null;
   const ct=r.headers.get("content-type")||"";
   if(ct.includes("application/json")){ try{data=await r.json();}catch(e){data=null;} }
-  if(r.status===401 || (data&&data.ok===false&&data.error==="forbidden")){ location.href="/admin/maintain"; throw new Error("登录已失效"); }
   return {status:r.status, data};
 }
 // 提交期间禁用按钮，防止连点堆积；返回恢复函数
