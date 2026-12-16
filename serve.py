@@ -1896,7 +1896,7 @@ class Handler(BaseHTTPRequestHandler):
             if MAINTENANCE or _mt_active(conf):
                 self._send_maintenance()
                 return
-        if path == "/admin/maintain":
+        if path in ("/admin/maintain", "/admin/", "/admin/login"):
             ok, conf = self._mt_auth(q)
             if not ok:
                 self._send(200, _render_login_page().encode("utf-8"), "text/html; charset=utf-8")
@@ -1928,6 +1928,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             with _site_lock:
                 self._send_json(200, {"ok": True, "site": _load_site()})
+            return
+        if path == "/api/admin/account":
+            ok, _ = self._mt_auth(q)
+            if not ok:
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            admin = _load_admin()
+            self._send_json(200, {"ok": True, "username": admin.get("username", "admin")})
             return
         if path == "/api/admin/stats":
             ok, _ = self._mt_auth(q)
