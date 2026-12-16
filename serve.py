@@ -831,7 +831,7 @@ def get_weather(loc=None):
             _qw_stat["calls"] += 1
             _qw_stat["fail"] += 1
             _qw_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
-            _qw_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            _qw_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
             if ent:
                 out = dict(ent["data"])
                 out["source"] = "stale"
@@ -911,7 +911,7 @@ def get_earthquakes():
         except Exception as e:
             _eq_stat["fail"] += 1
             _eq_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
-            _eq_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            _eq_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
             if ent["data"]:
                 return {"ok": True, "source": "fallback", "events": ent["data"]}
             return {"ok": False, "error": "地震目录暂不可用", "events": []}
@@ -1013,7 +1013,7 @@ def get_nodes():
         except Exception as e:
             _nodes_stat["fail"] += 1
             _nodes_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
-            _nodes_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            _nodes_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
             if ent["data"] is not None:
                 return {"ok": True, "source": "fallback", "nodes": ent["data"],
                         "checked_at": _now_bj().strftime("%H:%M:%S")}
@@ -1170,7 +1170,7 @@ def get_propagation():
         except Exception as e:
             _sp_stat["fail"] += 1
             _sp_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
-            _sp_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            _sp_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
             if ent["data"]:
                 out = dict(ent["data"])
                 out["source"] = "fallback"
@@ -1300,7 +1300,7 @@ def get_kiwi():
         except Exception as e:
             _kiwi_stat["fail"] += 1
             _kiwi_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
-            _kiwi_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            _kiwi_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
             if ent["data"] is not None:
                 return {"ok": True, "source": "fallback", "nodes": ent["data"],
                         "up": sum(1 for x in ent["data"] if x["up"]),
@@ -1455,7 +1455,7 @@ def get_domains():
         except Exception as e:
             _dom_stat["fail"] += 1
             _dom_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
-            _dom_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            _dom_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
             if ent["data"] is not None:
                 return {"ok": True, "source": "fallback", "items": ent["data"],
                         "checked_at": _now_bj().strftime("%Y-%m-%d %H:%M")}
@@ -1669,7 +1669,7 @@ def get_music(search=None):
             _jm_stat["calls"] += 1
             _jm_stat["fail"] += 1
             _jm_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
-            _jm_stat["last_err_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            _jm_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
             if ent["data"]:
                 out = dict(ent["data"])
                 out["source"] = "stale"
@@ -1761,7 +1761,7 @@ class Handler(BaseHTTPRequestHandler):
                 return  # 日志接口自身的轮询不写入访问日志，避免自我污染
             ms = int((time.time() - self._req_start) * 1000)
             ua = self.headers.get("User-Agent", "-")
-            ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            ts = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
             line = "[%s] %s %s %s %s %dB %dms \"%s\"\n" % (
                 ts, self._client_ip(), self.command, self.path, code, length, ms, ua)
             _append_access(line)
