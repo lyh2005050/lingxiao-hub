@@ -41,6 +41,19 @@ PREWARM_CONF = os.path.join(BASE_DIR, "prewarm.json")
 _BJ_TZ = timezone(timedelta(hours=8))
 _mt_lock = threading.Lock()
 
+# 公开只读接口的边缘共享缓存秒数（s-maxage）；未列出的接口保持 no-store。
+# 后台/日志/SSE/搜索/统计类不在表内，一律不缓存。
+_EDGE_CACHE = {
+    "/api/site": 60,
+    "/api/weather": 30,
+    "/api/eq": 60,
+    "/api/nodes": 30,
+    "/api/prop": 60,
+    "/api/kiwi": 60,
+    "/api/domains": 300,
+    "/api/thermal": 30,
+}
+
 # 后台登录会话（内存态，进程重启即失效，需重新登录）
 _MT_SESSIONS = {}
 _SESS_LOCK = threading.Lock()
@@ -1766,9 +1779,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
         self._write_access(code, len(body))
 
-    def _send_json(self, code, obj, extra=None):
+    def _send_json(self, code, obj, extra=None, cache=None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self._send(code, body, "application/json; charset=utf-8", extra=extra)
+        if cache is None:
+            ttl = _EDGE_CACHE.get(urlparse(self.path).path)
+            # 仅 200 且在白名单内才允许边缘共享缓存；浏览器不缓存（max-age=0）
+            cache = ("public, s-maxage=%d, max-age=0" % ttl) if (code == 200 and ttl) else "no-store"
+        self._send(code, body, "application/json; charset=utf-8", extra=extra, cache=cache)
 
     def _handle_site_events(self):
         q = queue.Queue(maxsize=16)
