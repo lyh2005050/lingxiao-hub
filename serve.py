@@ -1098,12 +1098,23 @@ _XW_WIND_CN = {
 }
 _XW_COUNTRY_CN = {"cn": "中国"}
 
+# 上游城市拼音/英文名 → 中文；未命中回退原文，可按需继续补充。
+_XW_CITY_CN = {
+    "hohhot": "呼和浩特",
+    "huhhot": "呼和浩特",
+}
+
 
 def _xw_map(table, val):
     """按小写键查映射表，未命中回退原文；空值返回空串。"""
     if val is None or val == "":
         return ""
     return table.get(str(val).strip().lower(), str(val))
+
+
+def _xw_map_city(val):
+    """城市名中文化；空值回退空串。"""
+    return _xw_map(_XW_CITY_CN, val)
 
 
 # ===== Xweather 常规气象：观测 / 预报 / 空气 / 雷电 =====
@@ -1126,7 +1137,7 @@ def _xw_norm_ob(r):
     ob = r.get("ob") or {}
     place = r.get("place") or {}
     return {
-        "place": place.get("name") or place.get("city") or "",
+        "place": _xw_map_city(place.get("name") or place.get("city") or ""),
         "country": _xw_map(_XW_COUNTRY_CN, place.get("country") or ""),
         "obsTime": r.get("obDateTime") or ob.get("dateTimeISO"),
         "temp": ob.get("tempC"),
@@ -1171,7 +1182,7 @@ def _xw_norm_fc(resp):
             "windSpeed": p.get("windSpeedKPH"),
             "uvi": p.get("uvi"),
         })
-    return {"place": place.get("name") or "", "country": _xw_map(_XW_COUNTRY_CN, place.get("country") or ""), "days": days}
+    return {"place": _xw_map_city(place.get("name") or ""), "country": _xw_map(_XW_COUNTRY_CN, place.get("country") or ""), "days": days}
 
 
 def _xw_norm_air(resp):
@@ -1184,7 +1195,7 @@ def _xw_norm_air(resp):
              "aqi": x.get("aqi"), "category": _xw_map(_XW_AQI_CN, x.get("category"))}
             for x in (p.get("pollutants") or []) if isinstance(x, dict)]
     return {
-        "place": place.get("name") or "",
+        "place": _xw_map_city(place.get("name") or ""),
         "obsTime": p.get("dateTimeISO"),
         "aqi": p.get("aqi"),
         "category": _xw_map(_XW_AQI_CN, p.get("category")),
