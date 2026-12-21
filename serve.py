@@ -3414,6 +3414,7 @@ def _render_login_page():
     page = """<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="凌霄中枢维护后台登录入口，需账号密码鉴权后访问。">
 <title>登录 · 维护后台</title><style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:linear-gradient(160deg,#ffe6f0,#ffd9e8,#ffeef5);color:#4a2535;
@@ -3472,6 +3473,7 @@ def _render_admin_page(conf):
     page = """<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="凌霄中枢站点后台管理面板，仅限授权管理员登录后使用。">
 <title>后台 · 凌霄中枢</title><style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
