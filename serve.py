@@ -3973,6 +3973,24 @@ async function loadAiStatus(){
     }
   }catch(e){st.textContent="状态获取失败："+e.message;}
 }
+function aiErrText(d){
+  const e=(d&&d.error)||"";
+  const map={
+    ai_not_configured:"AI 上游尚未配置，暂时无法回答",
+    ai_closed:"前台 AI 助手未开放",
+    empty_message:"消息内容为空",
+    upstream_error:"上游 AI 服务异常"
+  };
+  if(map[e]) return map[e];
+  const m=/^upstream_http_(\d+)$/.exec(e);
+  if(m){
+    const code=m[1];
+    if(code==="401"||code==="403") return "上游密钥无效或无权限（HTTP "+code+"）";
+    if(code==="429") return "上游限流或额度不足（HTTP 429）";
+    return "上游返回错误（HTTP "+code+"）";
+  }
+  return (d&&d.detail)?String(d.detail):(e||"未知错误");
+}
 async function aiSend(){
   const inp=document.getElementById("ai-input");
   const q=inp.value.trim();
@@ -3984,7 +4002,7 @@ async function aiSend(){
   try{
     const {data}=await apiFetch("/api/ai/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:q})});
     if(data&&data.ok){aiBubble("ai",data.reply||"（无回复）");}
-    else{aiBubble("ai","出错："+((data&&(data.error||data.detail))||"未知错误"));}
+    else{aiBubble("ai",aiErrText(data));}
   }catch(e){aiBubble("ai","请求失败："+e.message);}
   btn.disabled=false;
 }
