@@ -1073,19 +1073,19 @@ def get_global_cyclone():
 
 # ===== Xweather 字段中文化映射 =====
 _XW_WEATHER_CN = {
-    "sunny": "晴", "clear": "晴", "fair": "晴间多云", "mostly sunny": "大部晴朗",
-    "partly sunny": "局部多云", "partly cloudy": "局部多云",
+    "sunny": "晴", "clear": "晴", "fair": "晴朗", "mostly sunny": "大部晴朗",
+    "partly sunny": "局部晴朗", "partly cloudy": "局部多云",
     "mostly cloudy": "多云", "cloudy": "阴", "overcast": "阴",
     "mist and fog": "雾", "mist": "薄雾", "fog": "雾",
     "drizzle": "毛毛雨", "light rain": "小雨", "rain": "雨", "showers": "阵雨",
-    "rain showers": "阵雨", "heavy rain": "大雨", "thunderstorm": "雷阵雨",
+    "rain showers": "阵雨", "heavy rain": "大雨", "thunderstorm": "雷暴",
     "light snow": "小雪", "snow": "雪", "snow showers": "阵雪", "heavy snow": "大雪",
-    "windy": "大风", "breeze": "微风", "clear night": "晴夜",
+    "windy": "有风", "breeze": "微风", "clear night": "晴夜",
 }
 _XW_AQI_CN = {
-    "good": "优", "moderate": "良", "unhealthy": "不健康",
+    "good": "好", "moderate": "中等", "unhealthy": "不健康",
     "unhealthy for sensitive groups": "敏感人群不健康",
-    "very unhealthy": "很不健康", "hazardous": "严重污染",
+    "very unhealthy": "很不健康", "hazardous": "危险",
 }
 _XW_POL_CN = {
     "pm2.5": "PM2.5", "pm10": "PM10", "o3": "臭氧", "co": "一氧化碳",
