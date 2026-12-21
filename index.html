@@ -523,7 +523,7 @@
   <section id="typhoon" class="music open">
     <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="m-icon">🌀</span>
-      <span class="m-title ty-title">台风活动 · Tropical Cyclone</span>
+      <span class="m-title ty-title">台风活动</span>
       <span class="m-count" id="ty-count"></span>
       <span class="arrow">▾</span>
     </div>
@@ -536,7 +536,7 @@
   <section id="global-cyclone" class="music open">
     <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="m-icon">🌐</span>
-      <span class="m-title gc-title">全球台风 · Global Tropical Cyclone</span>
+      <span class="m-title gc-title">全球台风</span>
       <span class="m-count" id="gc-count"></span>
       <span class="arrow">▾</span>
     </div>
@@ -549,7 +549,7 @@
   <section id="xw-ob" class="music open">
     <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="m-icon">🌡️</span>
-      <span class="m-title xo-title">Xweather 观测 · Xweather Observation</span>
+      <span class="m-title xo-title">Xweather 实况观测</span>
       <span class="arrow">▾</span>
     </div>
     <div class="m-body">
@@ -561,7 +561,7 @@
   <section id="xw-fc" class="music open">
     <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="m-icon">📅</span>
-      <span class="m-title xf-title">Xweather 预报 · Xweather Forecast</span>
+      <span class="m-title xf-title">Xweather 逐日预报</span>
       <span class="arrow">▾</span>
     </div>
     <div class="m-body">
@@ -573,7 +573,7 @@
   <section id="xw-air" class="music open">
     <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="m-icon">🍃</span>
-      <span class="m-title xa-title">Xweather 空气 · Xweather Air Quality</span>
+      <span class="m-title xa-title">Xweather 空气质量</span>
       <span class="arrow">▾</span>
     </div>
     <div class="m-body">
@@ -585,7 +585,7 @@
   <section id="xw-lt" class="music open">
     <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="m-icon">⚡</span>
-      <span class="m-title xl-title">全球雷电 · Global Lightning</span>
+      <span class="m-title xl-title">全球雷电汇总</span>
       <span class="m-count" id="xl-count"></span>
       <span class="arrow">▾</span>
     </div>
@@ -1300,14 +1300,14 @@ function renderTyphoon(d){
   const cnt=document.getElementById("ty-count");
   if(!box) return;
   if(!d||!d.ok){
-    box.innerHTML='<div class="m-empty">台风数据暂不可用 / Unavailable</div>';
+    box.innerHTML='<div class="m-empty">台风数据暂不可用</div>';
     if(cnt) cnt.textContent="";
     return;
   }
   const sts=d.storms||[];
   if(cnt) cnt.textContent=sts.length?("活跃 "+sts.length):"";
   if(!sts.length){
-    box.innerHTML='<div class="m-empty">当前西北太平洋及南海无活跃台风<br>No active tropical cyclone in the NW Pacific &amp; South China Sea.</div>';
+    box.innerHTML='<div class="m-empty">当前西北太平洋及南海无活跃台风</div>';
     return;
   }
   box.innerHTML=sts.map(function(s){
@@ -1316,9 +1316,9 @@ function renderTyphoon(d){
     const wind=s.windSpeed?("最大风速 "+esc(s.windSpeed)+" m/s"):"";
     const mv=s.moveSpeed?("移动 "+esc(s.moveDir||"")+" "+esc(s.moveSpeed)+" km/h"):"";
     const meta=[coord,press,wind,mv].filter(Boolean).join(" · ");
-    const link=s.fxLink?(' · <a href="'+esc(s.fxLink)+'" target="_blank" rel="noopener noreferrer">详情 Details</a>'):"";
+    const link=s.fxLink?(' · <a href="'+esc(s.fxLink)+'" target="_blank" rel="noopener noreferrer">详情</a>'):"";
     return '<div class="ty-item">'+
-      '<div class="ty-row"><span class="ty-name">'+esc(s.name||"未命名 Unnamed")+'</span>'+
+      '<div class="ty-row"><span class="ty-name">'+esc(s.name||"未命名")+'</span>'+
       (s.type?'<span class="ty-type">'+esc(s.type)+'</span>':"")+'</div>'+
       '<div class="ty-meta">'+meta+'</div>'+link+'</div>';
   }).join("");
@@ -1341,15 +1341,15 @@ function renderGlobalCyclone(d){
   if(!d||!d.ok){
     const reserved=(d&&d.source==="reserved");
     box.innerHTML=reserved
-      ? '<div class="m-empty">全球台风上游未配置，预留中<br>Global cyclone source not configured yet.</div>'
-      : '<div class="m-empty">全球台风数据暂不可用 / Unavailable</div>';
+      ? '<div class="m-empty">全球台风上游未配置，预留中</div>'
+      : '<div class="m-empty">全球台风数据暂不可用</div>';
     if(cnt) cnt.textContent="";
     return;
   }
   const sts=d.storms||[];
   if(cnt) cnt.textContent=sts.length?("活跃 "+sts.length):"";
   if(!sts.length){
-    box.innerHTML='<div class="m-empty">当前全球无活跃热带气旋<br>No active tropical cyclone worldwide.</div>';
+    box.innerHTML='<div class="m-empty">当前全球无活跃热带气旋</div>';
     return;
   }
   box.innerHTML=sts.map(function(s){
@@ -1360,7 +1360,7 @@ function renderGlobalCyclone(d){
     const basin=s.basin?('<span class="ty-type">'+esc(s.basin)+'</span>'):"";
     const meta=[coord,press,wind,mv].filter(Boolean).join(" · ");
     return '<div class="ty-item">'+
-      '<div class="ty-row"><span class="ty-name">'+esc(s.name||"未命名 Unnamed")+'</span>'+
+      '<div class="ty-row"><span class="ty-name">'+esc(s.name||"未命名")+'</span>'+
       basin+(s.type?'<span class="ty-type">'+esc(s.type)+'</span>':"")+'</div>'+
       '<div class="ty-meta">'+meta+'</div></div>';
   }).join("");
@@ -1380,7 +1380,7 @@ function _xwEmpty(box, msg){ box.innerHTML='<div class="m-empty">'+msg+'</div>';
 
 function renderXwOb(d){
   const box=document.getElementById("xo-list"); if(!box) return;
-  if(!d||!d.ok){ _xwEmpty(box,(d&&d.source==="reserved")?"上游未配置，预留中<br>Source not configured yet.":"观测暂不可用 / Unavailable"); return; }
+  if(!d||!d.ok){ _xwEmpty(box,(d&&d.source==="reserved")?"上游未配置，预留中":"观测暂不可用"); return; }
   const icon=emojiOf(d.icon||"", d.weather||"");
   const loc=[d.place,d.country].filter(Boolean).join(" · ");
   const meta=[
@@ -1397,9 +1397,9 @@ function renderXwOb(d){
 
 function renderXwFc(d){
   const box=document.getElementById("xf-list"); if(!box) return;
-  if(!d||!d.ok){ _xwEmpty(box,(d&&d.source==="reserved")?"上游未配置，预留中<br>Source not configured yet.":"预报暂不可用 / Unavailable"); return; }
+  if(!d||!d.ok){ _xwEmpty(box,(d&&d.source==="reserved")?"上游未配置，预留中":"预报暂不可用"); return; }
   const days=d.days||[];
-  if(!days.length){ _xwEmpty(box,"当前无预报数据 / No forecast data."); return; }
+  if(!days.length){ _xwEmpty(box,"当前无预报数据"); return; }
   box.innerHTML=days.map(function(p){
     const icon=emojiOf(p.icon||"", p.weather||"");
     const t=(p.maxTemp!=null?Math.round(Number(p.maxTemp)):"?")+"° / "+(p.minTemp!=null?Math.round(Number(p.minTemp)):"?")+"°";
@@ -1411,17 +1411,17 @@ function renderXwFc(d){
 
 function renderXwAir(d){
   const box=document.getElementById("xa-list"); if(!box) return;
-  if(!d||!d.ok){ _xwEmpty(box,(d&&d.source==="reserved")?"上游未配置，预留中<br>Source not configured yet.":"空气暂不可用 / Unavailable"); return; }
+  if(!d||!d.ok){ _xwEmpty(box,(d&&d.source==="reserved")?"上游未配置，预留中":"空气暂不可用"); return; }
   const aqi=d.aqi!=null?d.aqi:"—";
   const cat=d.category?esc(d.category):"";
-  const pols=(d.pollutants||[]).map(function(x){ return (x.name||x.type||"")+" "+(x.value!=null?x.value+"µg/m³":""); }).filter(Boolean).join(" · ");
+  const pols=(d.pollutants||[]).map(function(x){ return (x.type||x.name||"")+" "+(x.value!=null?x.value+"µg/m³":""); }).filter(Boolean).join(" · ");
   const meta=[d.dominant?("首要 "+esc(d.dominant)):null,pols||null].filter(Boolean).join(" · ");
   box.innerHTML='<div class="ty-item"><div class="ty-row"><span class="ty-name">AQI '+esc(aqi)+"</span>"+(cat?'<span class="ty-type">'+cat+"</span>":"")+'</div><div class="ty-meta">'+esc(meta||"污染物数据暂缺")+"</div></div>";
 }
 
 function renderXwLt(d){
   const box=document.getElementById("xl-list"); const cnt=document.getElementById("xl-count"); if(!box) return;
-  if(!d||!d.ok){ _xwEmpty(box,(d&&d.source==="reserved")?"上游未配置，预留中<br>Source not configured yet.":"雷电暂不可用 / Unavailable"); if(cnt) cnt.textContent=""; return; }
+  if(!d||!d.ok){ _xwEmpty(box,(d&&d.source==="reserved")?"上游未配置，预留中":"雷电暂不可用"); if(cnt) cnt.textContent=""; return; }
   if(cnt) cnt.textContent="近5分钟 "+(d.count??0);
   const meta=[
     "云地闪 "+(d.cg??"—"),"云闪 "+(d.ic??"—"),

@@ -1071,6 +1071,41 @@ def get_global_cyclone():
                     "source": "fallback", "error": "global_cyclone"}
 
 
+# ===== Xweather 字段中文化映射 =====
+_XW_WEATHER_CN = {
+    "sunny": "晴", "clear": "晴", "fair": "晴间多云", "mostly sunny": "大部晴朗",
+    "partly sunny": "局部多云", "partly cloudy": "局部多云",
+    "mostly cloudy": "多云", "cloudy": "阴", "overcast": "阴",
+    "mist and fog": "雾", "mist": "薄雾", "fog": "雾",
+    "drizzle": "毛毛雨", "light rain": "小雨", "rain": "雨", "showers": "阵雨",
+    "rain showers": "阵雨", "heavy rain": "大雨", "thunderstorm": "雷阵雨",
+    "light snow": "小雪", "snow": "雪", "snow showers": "阵雪", "heavy snow": "大雪",
+    "windy": "大风", "breeze": "微风", "clear night": "晴夜",
+}
+_XW_AQI_CN = {
+    "good": "优", "moderate": "良", "unhealthy": "不健康",
+    "unhealthy for sensitive groups": "敏感人群不健康",
+    "very unhealthy": "很不健康", "hazardous": "严重污染",
+}
+_XW_POL_CN = {
+    "pm2.5": "PM2.5", "pm10": "PM10", "o3": "臭氧", "co": "一氧化碳",
+    "no2": "二氧化氮", "so2": "二氧化硫",
+}
+_XW_WIND_CN = {
+    "n": "北", "nne": "东北偏北", "ne": "东北", "ene": "东北偏东", "e": "东",
+    "ese": "东南偏东", "se": "东南", "sse": "东南偏南", "s": "南", "ssw": "西南偏南",
+    "sw": "西南", "wsw": "西南偏西", "w": "西", "wnw": "西北偏西", "nw": "西北", "nnw": "西北偏北",
+}
+_XW_COUNTRY_CN = {"cn": "中国"}
+
+
+def _xw_map(table, val):
+    """按小写键查映射表，未命中回退原文；空值返回空串。"""
+    if val is None or val == "":
+        return ""
+    return table.get(str(val).strip().lower(), str(val))
+
+
 # ===== Xweather 常规气象：观测 / 预报 / 空气 / 雷电 =====
 def _xw_request(path, query):
     q = dict(query)
@@ -1092,17 +1127,17 @@ def _xw_norm_ob(r):
     place = r.get("place") or {}
     return {
         "place": place.get("name") or place.get("city") or "",
-        "country": place.get("country") or "",
+        "country": _xw_map(_XW_COUNTRY_CN, place.get("country") or ""),
         "obsTime": r.get("obDateTime") or ob.get("dateTimeISO"),
         "temp": ob.get("tempC"),
         "feelsLike": ob.get("feelslikeC"),
         "dewpoint": ob.get("dewpointC"),
         "humidity": ob.get("humidity"),
         "pressure": ob.get("pressureMB"),
-        "weather": ob.get("weatherPrimary") or ob.get("weather"),
-        "weatherShort": ob.get("weatherShort"),
+        "weather": _xw_map(_XW_WEATHER_CN, ob.get("weatherPrimary") or ob.get("weather")),
+        "weatherShort": _xw_map(_XW_WEATHER_CN, ob.get("weatherShort")),
         "icon": ob.get("icon"),
-        "windDir": ob.get("windDir"),
+        "windDir": _xw_map(_XW_WIND_CN, ob.get("windDir")),
         "windSpeed": ob.get("windSpeedKPH") or ob.get("windKPH"),
         "windGust": ob.get("windGustKPH"),
         "vis": ob.get("visibilityKM"),
@@ -1130,13 +1165,13 @@ def _xw_norm_fc(resp):
             "humidity": p.get("humidity"),
             "pop": p.get("pop"),
             "precip": p.get("precipMM"),
-            "weather": p.get("weatherPrimary") or p.get("weather"),
+            "weather": _xw_map(_XW_WEATHER_CN, p.get("weatherPrimary") or p.get("weather")),
             "icon": p.get("icon"),
-            "windDir": p.get("windDir"),
+            "windDir": _xw_map(_XW_WIND_CN, p.get("windDir")),
             "windSpeed": p.get("windSpeedKPH"),
             "uvi": p.get("uvi"),
         })
-    return {"place": place.get("name") or "", "country": place.get("country") or "", "days": days}
+    return {"place": place.get("name") or "", "country": _xw_map(_XW_COUNTRY_CN, place.get("country") or ""), "days": days}
 
 
 def _xw_norm_air(resp):
@@ -1145,16 +1180,16 @@ def _xw_norm_air(resp):
     place = r.get("place") or {}
     periods = r.get("periods") or []
     p = periods[0] if periods and isinstance(periods[0], dict) else {}
-    pols = [{"type": x.get("type"), "name": x.get("name"), "value": x.get("valueUGM3"),
-             "aqi": x.get("aqi"), "category": x.get("category")}
+    pols = [{"type": _xw_map(_XW_POL_CN, x.get("type")), "name": x.get("name"), "value": x.get("valueUGM3"),
+             "aqi": x.get("aqi"), "category": _xw_map(_XW_AQI_CN, x.get("category"))}
             for x in (p.get("pollutants") or []) if isinstance(x, dict)]
     return {
         "place": place.get("name") or "",
         "obsTime": p.get("dateTimeISO"),
         "aqi": p.get("aqi"),
-        "category": p.get("category"),
+        "category": _xw_map(_XW_AQI_CN, p.get("category")),
         "color": p.get("color"),
-        "dominant": p.get("dominant"),
+        "dominant": _xw_map(_XW_POL_CN, p.get("dominant")),
         "pollutants": pols,
     }
 
