@@ -3432,7 +3432,7 @@ button:disabled{opacity:.6;cursor:default}
 <div class="card">
   <img class="logo-img" src="/admin-logo.png" alt="凌霄中枢">
   <h1>🔐 维护后台</h1>
-  <div class="note">请输入账号密码登录</div>
+  <h2 class="note">请输入账号密码登录</h2>
   <form id="f">
     <input type="text" id="username" placeholder="账号" autocomplete="username" autofocus>
     <input type="password" id="password" placeholder="密码" autocomplete="current-password">
@@ -3542,7 +3542,7 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
   <h1>🛠️ 站点后台</h1>
   <img class="admin-logo" src="/admin-logo.png" alt="凌霄中枢">
 </div>
-<div class="note">登录会话 12 小时有效；改动保存后即时生效。</div>
+<h2 class="note">登录会话 12 小时有效；改动保存后即时生效。</h2>
 <nav class="tabs">
   <button data-t="links" class="on">🔗 链接</button>
   <button data-t="appearance">🎨 外观</button>
