@@ -38,3 +38,9 @@ fonts/
 # 系统文件
 .DS_Store
 Thumbs.db
+# 运行时采集的指标缓存与历史（不入库）
+host_metrics.json
+eq_history.json
+
+# 截图素材
+shot-home.png

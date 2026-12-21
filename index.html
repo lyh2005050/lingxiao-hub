@@ -187,7 +187,7 @@
   .fc-card .fc-wind{font-size:11px;color:var(--sub);}
   .fc-card .fc-extra{font-size:10.5px;color:var(--sub);}
 
-  /* ====== 最近访问日志 ====== */
+  /* ====== 折叠卡片通用样式 ====== */
   .access{margin-bottom:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden;}
   .a-head{display:flex;align-items:center;gap:9px;padding:13px 15px;cursor:pointer;user-select:none;}
   .a-head .a-icon{font-size:17px;}
@@ -197,19 +197,6 @@
   .access.open .a-head .arrow{transform:rotate(-90deg);}
   .a-body{display:none;border-top:1px solid var(--line);padding:10px 12px;max-height:320px;overflow-y:auto;}
   .access.open .a-body{display:block;}
-  .a-row{display:grid;grid-template-columns:128px 120px 56px 1fr 52px 64px;gap:8px;align-items:center;
-    font-size:12px;padding:6px 4px;border-bottom:1px dashed var(--line);}
-  .a-row:last-child{border-bottom:none;}
-  .al-time{color:var(--sub);font-variant-numeric:tabular-nums;}
-  .al-ip{color:var(--txt);word-break:break-all;}
-  .al-method{color:var(--sub);}
-  .al-path{color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-  .al-code{font-weight:700;text-align:center;border-radius:6px;padding:1px 6px;}
-  .al-code.ok{color:var(--acc);}
-  .al-code.warn{color:#e8c53a;}
-  .al-code.bad{color:#e0453a;}
-  .al-ms{color:var(--sub);text-align:right;font-variant-numeric:tabular-nums;}
-  .a-empty{color:var(--sub);font-size:12px;padding:10px 4px;}
 
   /* ====== Jamendo 独立音乐 ====== */
   .music{margin-bottom:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden;}
@@ -240,6 +227,20 @@
   .m-empty{color:var(--sub);font-size:12px;padding:10px 4px;}
   .m-src{margin-top:8px;color:var(--sub);font-size:11px;}
 
+  /* ====== 一言 / 归属地 ====== */
+  .hk-line{font-family:var(--font-hand);font-size:15px;line-height:1.7;}
+  .hk-from{font-size:12px;color:var(--sub);margin-top:4px;}
+  .geo-row{display:flex;gap:8px;margin-bottom:10px;}
+  .geo-row input{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    color:var(--txt);padding:10px 12px;font-size:14px;outline:none;}
+  .geo-row input:focus{border-color:var(--acc);}
+  .geo-row button{background:var(--acc);color:#fff;border:none;border-radius:12px;
+    padding:10px 16px;font-size:14px;cursor:pointer;}
+  .geo-row button:disabled{opacity:.6;}
+  .geo-result{font-size:13px;line-height:1.8;}
+  .geo-result .g-row{display:flex;gap:8px;padding:3px 0;}
+  .geo-result .g-k{flex:none;color:var(--sub);width:72px;}
+
   /* ====== 地震目录 ====== */
   .eq{margin-bottom:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden;}
   .eq-head{display:flex;align-items:center;gap:9px;padding:13px 15px;cursor:pointer;user-select:none;}
@@ -260,6 +261,13 @@
   .eq-loc{font-family:var(--font-hand);font-size:14px;font-weight:600;}
   .eq-meta{font-size:12px;color:var(--sub);margin-top:2px;}
   .eq-src{margin-top:8px;color:var(--sub);font-size:11px;}
+  .eq-hist-btn{margin-top:10px;width:100%;background:var(--acc-dim);color:var(--acc);
+    border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px;cursor:pointer;}
+  .eq-hist-btn:hover{border-color:var(--acc);}
+  .eq-hist{margin-top:10px;display:none;}
+  .eq-hist.open{display:block;}
+  .eq-hist-title{font-size:12px;color:var(--sub);margin-bottom:6px;}
+  .eq-hist .eq-item{padding:7px 8px;}
   /* 短波传播 */
   .sp-head,.dm-head{display:flex;align-items:center;gap:9px;padding:13px 15px;cursor:pointer;user-select:none;}
   .sp-head .sp-icon,.dm-head .dm-icon{font-size:17px;}
@@ -405,6 +413,20 @@
     </div>
   </section>
 
+  <section id="host" class="nd open">
+    <div class="nd-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="nd-icon">📊</span>
+      <span class="nd-title">整机负载</span>
+      <span class="nd-count" id="host-count"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="nd-body">
+      <div class="now-grid" id="host-grid"></div>
+      <div id="host-chart" class="hourly"></div>
+      <div class="nd-src">读取宿主机内核透传指标（负载 / 内存 / 温度），后端 2 秒采样、前台 5 秒刷新；温度趋势为分钟级落盘、保留近 48 小时；容器内仅可见整机汇总，看不到邻居明细。</div>
+    </div>
+  </section>
+
   <section id="prop" class="sp open">
     <div class="sp-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="sp-icon">📶</span>
@@ -443,6 +465,8 @@
     </div>
     <div class="eq-body">
       <div class="eq-list" id="eq-list"></div>
+      <button class="eq-hist-btn" id="eq-hist-btn" onclick="toggleEqHistory()">📜 历史播报 <span id="eq-hist-count"></span></button>
+      <div class="eq-hist" id="eq-hist"></div>
       <div class="eq-src">数据来自中国地震台网中心官方目录（已发生地震目录，非实时抢跑预警）；震级、深度、位置以台网正式测定为准。</div>
     </div>
   </section>
@@ -460,6 +484,35 @@
     </div>
   </section>
 
+  <section id="hitokoto" class="music open">
+    <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="m-icon">💬</span>
+      <span class="m-title">一言 · 每日一句</span>
+      <span class="m-count" id="hk-count"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="m-body">
+      <div class="m-list" id="hk-list"><div class="m-empty">加载中…</div></div>
+      <div class="m-src">句子来自 hitokoto 一言开放接口，后端 60 秒缓存；出处与作者以原接口返回为准。</div>
+    </div>
+  </section>
+
+  <section id="geo" class="access open">
+    <div class="a-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="a-icon">🌍</span>
+      <span class="a-title">IP 归属地查询</span>
+      <span class="a-count" id="geo-count"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="a-body">
+      <div class="geo-row">
+        <input id="geo-input" type="text" placeholder="输入 IP（留空查本机出口）" autocomplete="off">
+        <button id="geo-btn" type="button">查询</button>
+      </div>
+      <div id="geo-result" class="m-empty">输入 IP 后点查询，或直接查询本机出口。</div>
+    </div>
+  </section>
+
   <section id="about" class="access">
     <div class="a-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="a-icon">ℹ️</span>
@@ -473,16 +526,6 @@
         <p>技术栈：Python 标准库零依赖后端 + 原生静态页面，经 EdgeOne 边缘加速。</p>
       </div>
     </div>
-  </section>
-
-  <section id="access" class="access">
-    <div class="a-head" onclick="this.parentNode.classList.toggle('open')">
-      <span class="a-icon">📋</span>
-      <span class="a-title">最近访问</span>
-      <span class="a-count" id="access-count"></span>
-      <span class="arrow">▾</span>
-    </div>
-    <div class="a-body"><div id="access-log"></div></div>
   </section>
 
   <footer class="foot">
@@ -557,7 +600,7 @@ const FALLBACK_SECTIONS = [
 // ====== 配置结束 ======
 
 let SECTIONS = JSON.parse(JSON.stringify(FALLBACK_SECTIONS));
-let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,access:true,earthquake:true},groups:[]};
+let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true},groups:[]};
 
 // ====== 主题配色库（200+ 浅/深色系，按色相生成；粉色细分多款）======
 const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
@@ -695,12 +738,14 @@ function applySite(conf){
   const mods = conf.modules || {};
   const w = document.getElementById("weather"); if(w) w.style.display = mods.weather === false ? "none" : "";
   const m = document.getElementById("music"); if(m) m.style.display = mods.music === false ? "none" : "";
-  const a = document.getElementById("access"); if(a) a.style.display = mods.access === false ? "none" : "";
   const e = document.getElementById("eq"); if(e) e.style.display = mods.earthquake === false ? "none" : "";
   const nd = document.getElementById("nodes"); if(nd) nd.style.display = mods.nodes === false ? "none" : "";
   const pr = document.getElementById("prop"); if(pr) pr.style.display = mods.propagation === false ? "none" : "";
   const dmc = document.getElementById("dom"); if(dmc) dmc.style.display = mods.domains === false ? "none" : "";
   const th = document.getElementById("thermal"); if(th) th.style.display = mods.thermal === false ? "none" : "";
+  const hst = document.getElementById("host"); if(hst) hst.style.display = mods.host === false ? "none" : "";
+  const hk = document.getElementById("hitokoto"); if(hk) hk.style.display = mods.hitokoto === false ? "none" : "";
+  const geo = document.getElementById("geo"); if(geo) geo.style.display = mods.geo === false ? "none" : "";
   const tb = document.getElementById("translate-btn");
   if(tb) tb.style.display = mods.translate === true ? "block" : "none";
   if(mods.translate !== true) restoreTranslation();
@@ -1066,34 +1111,6 @@ locate();
 setInterval(loadWeather, WEATHER_INTERVAL);
 setInterval(locate, LOCATE_INTERVAL);
 
-// ====== 最近访问日志（随轮询追加）======
-const ACCESS_INTERVAL = 30 * 1000;
-function codeClass(c){ c=Number(c); return c>=500?"bad":c>=400?"warn":"ok"; }
-function entryRow(a){
-  return '<div class="a-row" title="UA: '+esc(a.ua||"")+'">'+
-    '<span class="al-time">'+esc(a.time)+'</span>'+
-    '<span class="al-ip">'+esc(a.ip)+'</span>'+
-    '<span class="al-method">'+esc(a.method)+'</span>'+
-    '<span class="al-path">'+esc(a.path)+'</span>'+
-    '<span class="al-code '+codeClass(a.code)+'">'+esc(a.code)+'</span>'+
-    '<span class="al-ms">'+esc(a.ms)+'ms</span>'+
-  '</div>';
-}
-async function loadAccessLog(){
-  try{
-    const r=await fetch("/api/access-log?lines=50");
-    if(!r.ok) return;
-    const j=await r.json();
-    if(!j.ok) return;
-    const box=document.getElementById("access-log");
-    const cnt=document.getElementById("access-count");
-    if(cnt) cnt.textContent="共 "+j.total+" 条 · 最近 "+j.entries.length;
-    box.innerHTML=j.entries.length?j.entries.map(entryRow).join(""):'<div class="a-empty">暂无访问记录</div>';
-  }catch(e){}
-}
-loadAccessLog();
-setInterval(loadAccessLog, ACCESS_INTERVAL);
-
 // ====== Jamendo 独立音乐（后端代理 + 缓存；未配置 client_id 时显示占位）======
 const MUSIC_INTERVAL = 10 * 60 * 1000;
 const audioPlayer = new Audio();
@@ -1168,11 +1185,87 @@ audioPlayer.addEventListener("ended", function(){
 loadMusic();
 setInterval(loadMusic, MUSIC_INTERVAL);
 
+// ====== 一言（hitokoto）======
+function renderHitokoto(d){
+  const box=document.getElementById("hk-list");
+  if(!box) return;
+  if(!d||!d.ok){ box.innerHTML='<div class="m-empty">一言暂不可用</div>'; return; }
+  const from=[d.from||"", d.fromWho||""].filter(Boolean).join(" · ");
+  box.innerHTML='<div class="m-row"><div class="m-info">'+
+    '<div class="hk-line">'+esc(d.hitokoto||"")+'</div>'+
+    (from?'<div class="hk-from">—— '+esc(from)+'</div>':"")+
+  '</div></div>';
+}
+async function loadHitokoto(){
+  try{
+    const r=await fetch("/api/hitokoto");
+    if(!r.ok) throw new Error("http "+r.status);
+    renderHitokoto(await r.json());
+  }catch(e){ renderHitokoto({ok:false}); }
+}
+loadHitokoto();
+setInterval(loadHitokoto, 60*1000);
+
+// AI 接口预留：上游配置好后，由对应卡片/交互调用；当前未绑定 UI
+async function callAI(payload){
+  const r=await fetch("/api/ai/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload||{})});
+  return r.json();
+}
+
+// ====== IP 归属地查询 ======
+function renderGeo(d){
+  const box=document.getElementById("geo-result");
+  if(!box) return;
+  if(!d||!d.ok){
+    box.innerHTML='<div class="m-empty">'+esc(d&&(d.reason==="invalid-ip"?"IP 格式无效":d.reason==="private-ip"?"内网/保留地址无归属地":"归属地暂不可用"))+'</div>';
+    return;
+  }
+  const loc=[d.country,d.region,d.city].filter(Boolean).join(" · ")||"—";
+  const rows=[
+    ["IP", d.ip],
+    ["位置", loc],
+    ["运营商", d.isp||d.org||"—"],
+    ["ASN", d.asn!=null?("AS"+d.asn):"—"],
+    ["时区", d.timezone||"—"],
+  ].filter(r=>r[1]!=="—"&&r[1]!=null&&r[1]!=="");
+  box.innerHTML='<div class="geo-result">'+rows.map(r=>
+    '<div class="g-row"><span class="g-k">'+esc(r[0])+'</span><span>'+esc(String(r[1]))+'</span></div>'
+  ).join("")+'</div>';
+}
+async function loadGeo(ip){
+  const box=document.getElementById("geo-result");
+  if(box) box.innerHTML='<div class="m-empty">查询中…</div>';
+  const q=ip?("?ip="+encodeURIComponent(ip)):"";
+  try{
+    const r=await fetch("/api/geo"+q);
+    if(!r.ok) throw new Error("http "+r.status);
+    renderGeo(await r.json());
+  }catch(e){ renderGeo({ok:false}); }
+}
+document.getElementById("geo-btn").addEventListener("click",function(){
+  loadGeo(document.getElementById("geo-input").value.trim());
+});
+document.getElementById("geo-input").addEventListener("keydown",function(e){
+  if(e.key==="Enter") loadGeo(this.value.trim());
+});
+loadGeo("");
+
 // ====== 地震目录（中国地震台网）======
 function magClass(mag){
   if(mag >= 4) return "m4";
   if(mag >= 3) return "m3";
   return "";
+}
+function eqItemHtml(e){
+  const depth=(e.depth==null?"—":e.depth+"km");
+  const dist=(e.dist_km!=null?" · 距呼和浩特约 "+e.dist_km+"km":"");
+  const meta=(e.time||"")+" · 深 "+depth+dist;
+  const mag=(typeof e.mag==="number"?e.mag.toFixed(1):e.mag);
+  return '<div class="eq-item">'+
+    '<span class="eq-mag '+magClass(e.mag)+'">'+esc(mag)+'</span>'+
+    '<div class="eq-main"><div class="eq-loc">'+esc(e.loc||"未知区域")+'</div>'+
+    '<div class="eq-meta">'+esc(meta)+'</div></div>'+
+  '</div>';
 }
 function renderEq(d){
   const box=document.getElementById("eq-list");
@@ -1186,17 +1279,32 @@ function renderEq(d){
   const evs=d.events||[];
   if(cnt) cnt.textContent="共 "+evs.length+" 条";
   if(!evs.length){ box.innerHTML='<div class="m-empty">近期暂无记录</div>'; return; }
-  box.innerHTML=evs.map(function(e){
-    const depth=(e.depth==null?"—":e.depth+"km");
-    const dist=(e.dist_km!=null?" · 距呼和浩特约 "+e.dist_km+"km":"");
-    const meta=(e.time||"")+" · 深 "+depth+dist;
-    const mag=(typeof e.mag==="number"?e.mag.toFixed(1):e.mag);
-    return '<div class="eq-item">'+
-      '<span class="eq-mag '+magClass(e.mag)+'">'+esc(mag)+'</span>'+
-      '<div class="eq-main"><div class="eq-loc">'+esc(e.loc||"未知区域")+'</div>'+
-      '<div class="eq-meta">'+esc(meta)+'</div></div>'+
-    '</div>';
-  }).join("");
+  box.innerHTML=evs.map(eqItemHtml).join("");
+}
+let eqHistLoaded=false;
+async function loadEqHistory(){
+  const box=document.getElementById("eq-hist");
+  const cnt=document.getElementById("eq-hist-count");
+  if(!box) return;
+  try{
+    const r=await fetch("/api/eq/history?limit=50");
+    if(!r.ok) throw new Error("http "+r.status);
+    const h=await r.json();
+    const evs=h.events||[];
+    eqHistLoaded=true;
+    if(cnt) cnt.textContent="（共 "+(h.total||0)+" 条）";
+    if(!evs.length){ box.innerHTML='<div class="m-empty">暂无历史记录</div>'; return; }
+    box.innerHTML='<div class="eq-hist-title">更早记录</div>'+evs.map(eqItemHtml).join("");
+  }catch(e){
+    box.innerHTML='<div class="m-empty">历史记录暂不可用</div>';
+    if(cnt) cnt.textContent="";
+  }
+}
+function toggleEqHistory(){
+  const box=document.getElementById("eq-hist");
+  if(!box) return;
+  const open=box.classList.toggle("open");
+  if(open && !eqHistLoaded) loadEqHistory();
 }
 async function loadEq(){
   try{
@@ -1280,6 +1388,83 @@ async function loadThermal(){
 }
 loadThermal();
 setInterval(loadThermal, 1000);
+
+// ====== 整机负载（宿主机内核透传）======
+function loadColor(v){
+  if(v==null) return "var(--sub)";
+  if(v<5) return "#35c26f";
+  if(v<12) return "#e08a3a";
+  return "#d9433a";
+}
+function idleColor(v){
+  if(v==null) return "var(--sub)";
+  if(v>=60) return "#35c26f";
+  if(v>=40) return "#e08a3a";
+  return "#d9433a";
+}
+function renderHost(d){
+  const grid=document.getElementById("host-grid");
+  const cnt=document.getElementById("host-count");
+  if(!grid) return;
+  if(!d || d.ok===false){
+    grid.innerHTML='<div class="nw-cell"><div class="nw-label">整机指标</div><div class="nw-val">暂不可用</div></div>';
+    if(cnt) cnt.textContent="";
+    return;
+  }
+  const load=d.load||{}, mem=d.mem||{}, temp=d.temp||{};
+  const cells=[];
+  if(load.l1!=null) cells.push(["负载 1 分钟", load.l1, loadColor(load.l1)]);
+  if(load.l5!=null) cells.push(["负载 5 分钟", load.l5, loadColor(load.l5)]);
+  if(load.l15!=null) cells.push(["负载 15 分钟", load.l15, loadColor(load.l15)]);
+  if(mem.used_pct!=null) cells.push(["内存占用", mem.used_pct+"%", mem.used_pct>=80?"#d9433a":"var(--sub)"]);
+  if(temp.package!=null) cells.push(["CPU 封装", temp.package+" °C", thColor(temp.package)]);
+  if(temp.max!=null) cells.push(["CPU 最高核心", temp.max+" °C", thColor(temp.max)]);
+  grid.innerHTML=cells.map(function(c){
+    return '<div class="nw-cell"><div class="nw-label">'+esc(c[0])+'</div>'+
+      '<div class="nw-val" style="color:'+c[2]+'">'+c[1]+'</div></div>';
+  }).join("");
+  if(cnt) cnt.textContent=(load.l1!=null?("负载 "+load.l1):"");
+}
+async function loadHost(){
+  try{
+    const r=await fetch("/api/host");
+    if(!r.ok) throw new Error("http "+r.status);
+    renderHost(await r.json());
+  }catch(e){ renderHost({ok:false}); }
+}
+loadHost();
+setInterval(loadHost, 5*1000);
+
+// ====== 整机温度趋势（分钟级历史）======
+function renderHostChart(list){
+  const box=document.getElementById("host-chart"); if(!box) return;
+  if(!list||!list.length){ box.innerHTML=""; box.classList.remove("show"); return; }
+  const n=list.length;
+  const W=640,H=120,padL=26,padR=26,padT=22,padB=26;
+  const x=i=>padL+(W-padL-padR)*(n<=1?0:i/(n-1));
+  const yT=t=>{ if(isNaN(t)) return null; return padT+(H-padT-padB)*(1-Math.min(80,Math.max(0,t))/80); };
+  let tline="",dots="",times="";
+  const step=Math.max(1,Math.floor(n/8));
+  list.forEach((h,i)=>{
+    const t=Number(h.temp); if(isNaN(t)) return;
+    const yy=yT(t);
+    tline+=(tline?"L":"M")+x(i).toFixed(1)+" "+yy.toFixed(1);
+    dots+='<circle cx="'+x(i).toFixed(1)+'" cy="'+yy.toFixed(1)+'" r="2.5" fill="#e08a3a"/>';
+    if(i%step===0){ const hm=esc((h.time||"").slice(11,16)); times+='<text x="'+x(i).toFixed(1)+'" y="'+(H-8)+'" font-size="9" fill="var(--sub)" text-anchor="middle">'+hm+'</text>'; }
+  });
+  const hours=Math.max(1,Math.round(n/60));
+  box.innerHTML='<div class="hl-title">近 '+hours+' 小时温度趋势</div>'+
+    '<svg viewBox="0 0 '+W+' '+H+'" width="100%">'+
+    '<path d="'+tline+'" fill="none" stroke="#e08a3a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>'+
+    dots+times+'</svg>';
+  box.classList.add("show");
+}
+async function loadHostHistory(){
+  try{ const r=await fetch("/api/host/history"); if(!r.ok) throw 0; const d=await r.json(); renderHostChart(d.entries||[]); }
+  catch(e){ renderHostChart([]); }
+}
+loadHostHistory();
+setInterval(loadHostHistory, 60000);
 
 // ====== 短波传播 · 太阳与电离层 ======
 function spFill(s){

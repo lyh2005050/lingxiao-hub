@@ -75,6 +75,15 @@
       "title": "服务器 / 运维",
       "links": [
         {
+          "id": "l21",
+          "icon": "📈",
+          "name": "状态监控",
+          "url": "https://629.pw0769.site/gatus/",
+          "desc": "Gatus 健康面板",
+          "hidden": false,
+          "pinned": false
+        },
+        {
           "id": "l6",
           "icon": "🐍",
           "name": "本机导航",

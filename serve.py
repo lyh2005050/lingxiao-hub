@@ -52,6 +52,8 @@ _EDGE_CACHE = {
     "/api/kiwi": 60,
     "/api/domains": 300,
     "/api/thermal": 30,
+    "/api/host": 30,
+    "/api/hitokoto": 60,
 }
 
 # 后台登录会话（内存态，进程重启即失效，需重新登录）
@@ -80,6 +82,7 @@ _SENSITIVE_BASENAMES = {
     "admin.json", "site.json", "maintain.json",
     "nodes.json", "kiwi.json", "domains.json",
     "access.log", "admin.log",
+    "host_metrics.json",
 }
 _SENSITIVE_SUFFIX = (
     ".py", ".pyc", ".pyo", ".pem", ".key", ".crt", ".cer", ".p12",
@@ -109,6 +112,11 @@ _sse_lock = threading.Lock()
 _fail = {}            # ip -> {"n": int, "until": float}
 _FAIL_MAX = 5
 _FAIL_LOCK = 600     # 失败锁定秒数
+# 通用 IP 滑动窗口限流：切断单 IP 高频抓取/刷接口
+_rate_lock = threading.Lock()
+_rate_buckets = {}    # ip -> [时间戳]
+_RATE_WINDOW = 60     # 滑动窗口秒数
+_RATE_MAX = 60        # 窗口内单 IP 最大请求数
 # 后台链接探活：异步线程 + 内存缓存，避免单次长连接被网关超时掐断
 _probe_lock = threading.Lock()
 _probe_busy = False
@@ -132,7 +140,7 @@ def _session_cookie(sid):
 def _clear_cookie():
     return f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
 
-# 访问日志：追加写文件，超过阈值轮转保留一份；同时输出到 stderr 进 journal
+# 访问日志：追加写文件，超过阈值直接清空覆盖，不保留上一份；同时输出到 stderr 进 journal
 ACCESS_LOG = os.environ.get("ACCESS_LOG", os.path.join(BASE_DIR, "access.log"))
 ACCESS_LOG_MAX = 5 * 1024 * 1024  # 5MB
 _access_lock = threading.Lock()
@@ -164,13 +172,12 @@ def _watchdog_loop(interval):
 
 def _append_access(line):
     try:
-        if os.path.exists(ACCESS_LOG) and os.path.getsize(ACCESS_LOG) > ACCESS_LOG_MAX:
-            try:
-                os.replace(ACCESS_LOG, ACCESS_LOG + ".1")
-            except OSError:
-                pass
-        with _access_lock, open(ACCESS_LOG, "a", encoding="utf-8") as f:
-            f.write(line)
+        with _access_lock:
+            if os.path.exists(ACCESS_LOG) and os.path.getsize(ACCESS_LOG) > ACCESS_LOG_MAX:
+                # 不保留上一份：直接清空覆盖，旧日志不落盘、不生成 .1
+                open(ACCESS_LOG, "w", encoding="utf-8").close()
+            with open(ACCESS_LOG, "a", encoding="utf-8") as f:
+                f.write(line)
         sys.stderr.write(line)
     except Exception:
         pass
@@ -301,38 +308,38 @@ def _mt_active(conf):
     return False
 
 
-# ===== 后台账号（PBKDF2 哈希，不存明文） =====
-def _hash_pwd(pwd, salt):
-    return hashlib.pbkdf2_hmac("sha256", str(pwd).encode("utf-8"),
-                               str(salt).encode("utf-8"), 120000).hex()
-
-
-def _default_admin():
-    salt = secrets.token_hex(16)
-    return {"username": ADMIN_USER, "salt": salt,
-            "pass_hash": _hash_pwd(ADMIN_PASS, salt)}
+# ===== 后台账号（环境变量明文比对；明文存 .env，文件权限 600） =====
+ENV_FILE = os.path.join(BASE_DIR, ".env")
 
 
 def _load_admin():
+    return {"username": ADMIN_USER, "password": ADMIN_PASS}
+
+
+def _env_set(key, value):
+    """把 key=value 写回 .env（保留其他键与顺序），供后台改密持久化。"""
+    lines = []
+    found = False
     try:
-        with open(ADMIN_CONF, "r", encoding="utf-8") as f:
-            d = json.load(f)
-        if isinstance(d, dict) and d.get("salt") and d.get("pass_hash"):
-            return d
+        with open(ENV_FILE, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
     except FileNotFoundError:
-        pass
+        lines = []
+    for i, ln in enumerate(lines):
+        if ln.split("=", 1)[0].strip() == key:
+            lines[i] = "%s=%s" % (key, value)
+            found = True
+            break
+    if not found:
+        lines.append("%s=%s" % (key, value))
+    tmp = ENV_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, ENV_FILE)
+    try:
+        os.chmod(ENV_FILE, 0o600)
     except Exception:
         pass
-    a = _default_admin()
-    _save_admin(a)
-    return a
-
-
-def _save_admin(admin):
-    tmp = ADMIN_CONF + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(admin, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, ADMIN_CONF)
 
 
 def _admin_log(action, detail=""):
@@ -354,7 +361,7 @@ def _default_site():
         "theme": "pink",
         "modules": {"weather": True, "music": True, "access": True, "earthquake": True,
                      "nodes": True, "propagation": True, "domains": True, "thermal": True,
-                     "translate": False},
+                     "host": True, "hitokoto": True, "geo": True, "translate": False},
         "groups": [
             {"id": "g1", "icon": "📡", "title": "无线电 / SDR", "links": [
                 {"id": "l1", "icon": "📡", "name": "just Jakob WebSDR", "url": "https://sdr2.justjakob.de/", "desc": "德国公开短波接收", "hidden": False, "pinned": False},
@@ -403,7 +410,7 @@ def _load_site():
             mods = data.get("modules")
             if isinstance(mods, dict):
                 for k in ("weather", "music", "access", "earthquake", "nodes",
-                      "propagation", "domains", "thermal"):
+                      "propagation", "domains", "thermal", "host", "hitokoto", "geo"):
                     site["modules"][k] = bool(mods.get(k, True))
                 site["modules"]["translate"] = bool(mods.get("translate", False))
             if isinstance(data.get("groups"), list):
@@ -464,7 +471,7 @@ def _clean_site(data):
     mods = data.get("modules")
     if isinstance(mods, dict):
         for k in ("weather", "music", "access", "earthquake", "nodes",
-                      "propagation", "domains", "thermal"):
+                      "propagation", "domains", "thermal", "host", "hitokoto", "geo"):
             out["modules"][k] = bool(mods.get(k, True))
         out["modules"]["translate"] = bool(mods.get("translate", False))
     groups = []
@@ -511,6 +518,14 @@ QW_LOC = os.environ.get("QW_LOC", "111.7012,40.7925")  # 经度,纬度（呼和�
 QW_CACHE_TTL = int(os.environ.get("QW_CACHE_TTL", "120"))  # 成功结果缓存秒数，窗口内不回源和风
 OM_AIR_HOST = os.environ.get("OM_AIR_HOST", "air-quality-api.open-meteo.com")  # 免 key 空气质量源
 
+# ---- AI 对话预留（未配置上游时接口返回占位，不向外发出请求）----
+# 端点/密钥只留在后端，不下发前端；key 不在任何响应里回显。
+AI_ENABLED = os.environ.get("AI_ENABLED", "0") == "1"
+AI_BASE_URL = os.environ.get("AI_BASE_URL", "").rstrip("/")
+AI_API_KEY = os.environ.get("AI_API_KEY", "")
+AI_MODEL = os.environ.get("AI_MODEL", "bailu-2.9-preview")
+AI_TIMEOUT = float(os.environ.get("AI_TIMEOUT", "30"))
+
 # ---- 地震目录（中国地震台网官方静态目录，免 key）----
 EQ_HOST = os.environ.get("EQ_HOST", "https://www.ceic.ac.cn")
 EQ_PATH = os.environ.get("EQ_PATH", "/data/data.json")
@@ -518,8 +533,14 @@ EQ_CACHE_TTL = int(os.environ.get("EQ_CACHE_TTL", "300"))  # 目录刷新不频�
 EQ_LIMIT = int(os.environ.get("EQ_LIMIT", "10"))            # 前端展示条数
 EQ_MIN_MAG = float(os.environ.get("EQ_MIN_MAG", "0"))        # 最小震级过滤
 EQ_LOC = os.environ.get("EQ_LOC", "111.70,40.79")            # 呼和浩特赛罕区，用于估算震中距
+# 历史播报落盘：每次回源按 id 去重并入本地 JSON，超出上限截断最旧条目
+EQ_HISTORY_FILE = os.environ.get("EQ_HISTORY_FILE", os.path.join(BASE_DIR, "eq_history.json"))
+EQ_HISTORY_MAX = int(os.environ.get("EQ_HISTORY_MAX", "500"))
 
 _eq_lock = threading.Lock()
+_eq_hist_lock = threading.Lock()
+_eq_hist_events = []
+_eq_hist_ids = set()
 _eq_cache = {"data": None, "ts": 0}
 _eq_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
 
@@ -904,6 +925,7 @@ def get_earthquakes():
         _eq_stat["calls"] += 1
         try:
             events = _eq_fetch()
+            eq_history_add(events)
             ent["data"], ent["ts"] = events, now
             _eq_stat["ok"] += 1
             _eq_stat["last_err"] = None
@@ -915,6 +937,66 @@ def get_earthquakes():
             if ent["data"]:
                 return {"ok": True, "source": "fallback", "events": ent["data"]}
             return {"ok": False, "error": "地震目录暂不可用", "events": []}
+
+
+def _eq_history_load():
+    """启动时载入历史目录；文件缺失或损坏时回落为空。"""
+    global _eq_hist_events, _eq_hist_ids
+    try:
+        with open(EQ_HISTORY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        evs = data.get("events", []) if isinstance(data, dict) else []
+        _eq_hist_events = [e for e in evs if isinstance(e, dict) and e.get("id")]
+        _eq_hist_ids = {e["id"] for e in _eq_hist_events}
+        _eq_hist_events.sort(key=lambda e: e.get("time", ""), reverse=True)
+    except FileNotFoundError:
+        _eq_hist_events, _eq_hist_ids = [], set()
+    except Exception:
+        _eq_hist_events, _eq_hist_ids = [], set()
+
+
+def _eq_history_persist():
+    """原子写盘：先落 tmp 再 replace，避免半截文件。"""
+    tmp = EQ_HISTORY_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"events": _eq_hist_events}, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, EQ_HISTORY_FILE)
+
+
+def eq_history_add(events):
+    """按 id 去重并入历史；超出 EQ_HISTORY_MAX 截断最旧条目。"""
+    global _eq_hist_events, _eq_hist_ids
+    if not events:
+        return
+    with _eq_hist_lock:
+        changed = False
+        for e in events:
+            eid = e.get("id")
+            if not eid or eid in _eq_hist_ids:
+                continue
+            _eq_hist_ids.add(eid)
+            _eq_hist_events.append(e)
+            changed = True
+        if not changed:
+            return
+        _eq_hist_events.sort(key=lambda x: x.get("time", ""), reverse=True)
+        if len(_eq_hist_events) > EQ_HISTORY_MAX:
+            dropped = _eq_hist_events[EQ_HISTORY_MAX:]
+            _eq_hist_events = _eq_hist_events[:EQ_HISTORY_MAX]
+            for d in dropped:
+                _eq_hist_ids.discard(d.get("id"))
+        try:
+            _eq_history_persist()
+        except Exception:
+            pass
+
+
+def get_eq_history(limit=100):
+    """返回历史目录（按时间倒序），limit 为条数上限。"""
+    with _eq_hist_lock:
+        total = len(_eq_hist_events)
+        evs = _eq_hist_events[:max(1, min(limit, EQ_HISTORY_MAX))]
+    return {"ok": True, "total": total, "events": evs}
 
 
 def _load_nodes():
@@ -1542,6 +1624,265 @@ def get_thermal():
     return data
 
 
+# ---- 整机（宿主机透传）指标：后台线程定时采样，API 返回缓存快照 ----
+_HOST_SAMPLE_INTERVAL = 2
+_host_lock = threading.Lock()
+_host_cache = {"data": None, "ts": 0}
+_host_prev_stat = None
+_host_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
+
+
+def _read_proc_stat():
+    try:
+        with open("/proc/stat", encoding="utf-8") as f:
+            parts = f.readline().split()
+        if parts[0] != "cpu":
+            return None
+        return list(map(int, parts[1:]))
+    except Exception:
+        return None
+
+
+def _read_cpu_model():
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except Exception:
+        pass
+    return None
+
+
+def _read_meminfo():
+    info = {}
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                k, _, v = line.partition(":")
+                if v.strip():
+                    info[k] = int(v.strip().split()[0])  # kB
+    except Exception:
+        return None
+    total = info.get("MemTotal")
+    avail = info.get("MemAvailable", total)
+    if total is None:
+        return None
+    used = max(0, total - avail)
+    return {
+        "total_mb": round(total / 1024, 1),
+        "used_mb": round(used / 1024, 1),
+        "avail_mb": round(avail / 1024, 1),
+        "used_pct": round(100 * used / total, 1),
+    }
+
+
+def _read_loadavg():
+    try:
+        with open("/proc/loadavg", encoding="utf-8") as f:
+            p = f.read().split()
+        runnable, threads = p[3].split("/")
+        return {"l1": float(p[0]), "l5": float(p[1]), "l15": float(p[2]),
+                "runnable": int(runnable), "threads": int(threads)}
+    except Exception:
+        return None
+
+
+def _host_sample():
+    """采一次整机快照；CPU 空闲率基于两轮 /proc/stat 差值。"""
+    global _host_prev_stat
+    cur = _read_proc_stat()
+    idle_pct = usage_pct = None
+    if cur is not None and _host_prev_stat is not None and len(cur) == len(_host_prev_stat):
+        prev = _host_prev_stat
+        da = [cur[i] - prev[i] for i in range(len(cur))]
+        total = sum(da)
+        if total > 0:
+            idle = da[3] + da[4]  # idle + iowait
+            idle_pct = round(100 * idle / total, 1)
+            usage_pct = round(100 * (1 - idle / total), 1)
+    if cur is not None:
+        _host_prev_stat = cur
+
+    load = _read_loadavg()
+    mem = _read_meminfo()
+    therm = {}
+    try:
+        t = get_thermal()
+        therm = {"package": (t.get("cpu") or {}).get("package"),
+                 "max": (t.get("cpu") or {}).get("max")}
+    except Exception:
+        therm = {}
+
+    return {
+        "ok": True,
+        "load": load,
+        "cpu": {"cores": os.cpu_count(), "model": _read_cpu_model(),
+                "idle": idle_pct, "usage": usage_pct},
+        "mem": mem,
+        "temp": therm,
+        "ts": int(time.time()),
+    }
+
+
+def _host_sample_loop():
+    while True:
+        try:
+            data = _host_sample()
+            with _host_lock:
+                _host_cache["data"] = data
+                _host_cache["ts"] = time.time()
+            _host_stat["ok"] += 1
+        except Exception as e:
+            with _host_lock:
+                _host_stat["fail"] += 1
+                _host_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+                _host_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
+        time.sleep(_HOST_SAMPLE_INTERVAL)
+
+
+def _host_public(data):
+    """对外脱敏：只保留负载、内存使用率、温度；隐藏 CPU 型号/线程/占用空闲%/内存容量。"""
+    if not data:
+        return data
+    load = data.get("load") or {}
+    mem = data.get("mem") or {}
+    temp = data.get("temp") or {}
+    return {
+        "ok": True,
+        "load": {"l1": load.get("l1"), "l5": load.get("l5"), "l15": load.get("l15")},
+        "mem": {"used_pct": mem.get("used_pct")},
+        "temp": {"package": temp.get("package"), "max": temp.get("max")},
+        "ts": data.get("ts"),
+        "source": data.get("source"),
+    }
+
+
+def get_host_full():
+    """完整快照（仅后台鉴权后调用）：含型号/线程/负载/内存容量等明细。"""
+    with _host_lock:
+        ent = _host_cache
+        if ent["data"]:
+            out = dict(ent["data"])
+            out["source"] = "sample"
+            return out
+    return _host_sample()
+
+
+def get_host():
+    with _host_lock:
+        ent = _host_cache
+        if ent["data"]:
+            out = dict(ent["data"])
+            out["source"] = "sample"
+            _host_stat["calls"] += 1
+            return _host_public(out)
+    data = _host_sample()
+    with _host_lock:
+        _host_cache["data"] = data
+        _host_cache["ts"] = time.time()
+    _host_stat["calls"] += 1
+    return _host_public(data)
+
+
+# ---- 主机指标历史：分钟级落盘，供前台温度趋势曲线（48 小时窗口）----
+HOST_METRICS_FILE = os.path.join(BASE_DIR, "host_metrics.json")
+HOST_METRICS_MAX = 2880          # 48 小时 × 60 条
+HOST_METRICS_INTERVAL = 60        # 采样间隔（秒）
+_HOST_METRICS_LOCK = threading.Lock()
+
+
+def _flatten_host(data):
+    """把整机快照扁平为历史条目；容量由 MB 换算为 GB。内部字段含空闲/容量。"""
+    if not data:
+        return None
+    load = data.get("load") or {}
+    cpu = data.get("cpu") or {}
+    mem = data.get("mem") or {}
+    temp = data.get("temp") or {}
+    avail = mem.get("avail_mb")
+    total = mem.get("total_mb")
+    return {
+        "time": _now_bj().strftime("%Y-%m-%d %H:%M:%S"),
+        "idle": cpu.get("idle"),
+        "load1": load.get("l1"),
+        "load5": load.get("l5"),
+        "load15": load.get("l15"),
+        "mem_avail": round(avail / 1024, 1) if avail is not None else None,
+        "mem_total": round(total / 1024, 1) if total is not None else None,
+        "mem_used_pct": mem.get("used_pct"),
+        "temp": temp.get("package") if temp.get("package") is not None else temp.get("max"),
+    }
+
+
+def _public_metric(entry):
+    """对外脱敏：只保留负载、内存占用率、温度；隐藏空闲%与内存容量。"""
+    if not entry:
+        return None
+    return {
+        "time": entry.get("time"),
+        "load1": entry.get("load1"),
+        "load5": entry.get("load5"),
+        "load15": entry.get("load15"),
+        "mem_used_pct": entry.get("mem_used_pct"),
+        "temp": entry.get("temp"),
+    }
+
+
+def _load_host_metrics():
+    try:
+        with open(HOST_METRICS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except FileNotFoundError:
+        return []
+    except Exception:
+        return []
+
+
+def _save_host_metrics(entries):
+    tmp = HOST_METRICS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(entries, f, ensure_ascii=False)
+    os.replace(tmp, HOST_METRICS_FILE)
+
+
+def _host_metrics_loop():
+    while True:
+        try:
+            snap = _flatten_host(_host_sample())
+            if snap:
+                with _HOST_METRICS_LOCK:
+                    entries = _load_host_metrics()
+                    entries.append(snap)
+                    if len(entries) > HOST_METRICS_MAX:
+                        entries = entries[-HOST_METRICS_MAX:]
+                    _save_host_metrics(entries)
+        except Exception:
+            pass
+        time.sleep(HOST_METRICS_INTERVAL)
+
+
+def get_host_now():
+    """当前快照（对外脱敏）：优先实时采集，失败回落到历史最后一条。"""
+    try:
+        return {"ok": True, "current": _public_metric(_flatten_host(_host_sample()))}
+    except Exception:
+        with _HOST_METRICS_LOCK:
+            entries = _load_host_metrics()
+        if entries:
+            return {"ok": True, "current": _public_metric(entries[-1]), "fallback": True}
+        return {"ok": False, "current": None}
+
+
+def get_host_history(limit=None):
+    with _HOST_METRICS_LOCK:
+        entries = _load_host_metrics()
+    if limit and limit > 0:
+        entries = entries[-limit:]
+    return {"ok": True, "entries": [_public_metric(e) for e in entries]}
+
+
 # ---- Jamendo 独立音乐：只读代理（CC 授权曲库）；client_id 留空时返回待配置占位 ----
 JM_CLIENT_ID = os.environ.get("JM_CLIENT_ID", "")
 JM_HOST = os.environ.get("JM_HOST", "api.jamendo.com")
@@ -1559,6 +1900,55 @@ IN_URLS = [IN_SITE + p for p in ("/", "/about", "/music", "/list", "/tracks", "/
 
 _in_lock = threading.Lock()
 _in_last = {"ts": 0, "ok": None, "code": None, "count": 0, "detail": ""}
+
+
+def _ai_upstream_chat(payload):
+    """预留：向后端 AI 网关（OpenAI 兼容接口）转发一次对话请求。
+    未启用或未配置端点/密钥时返回占位，不发出网络请求。
+    返回 dict: ok / enabled / model / reply / error
+    """
+    if not AI_ENABLED or not AI_BASE_URL or not AI_API_KEY:
+        return {"ok": False, "enabled": False, "model": AI_MODEL,
+                "error": "ai_not_configured"}
+
+    prompt = str(payload.get("message") or payload.get("prompt") or "").strip()
+    if not prompt:
+        return {"ok": False, "enabled": True, "model": AI_MODEL,
+                "error": "empty_message"}
+
+    model = str(payload.get("model") or AI_MODEL).strip() or AI_MODEL
+    temperature = payload.get("temperature", 0.3)
+    max_tokens = payload.get("max_tokens", 300)
+    body = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        AI_BASE_URL + "/chat/completions", data=data, method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Accept": "application/json",
+            "Authorization": "Bearer " + AI_API_KEY,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=AI_TIMEOUT) as r:
+            resp = json.loads(r.read().decode("utf-8", "ignore") or "{}")
+        msg = (resp.get("choices") or [{}])[0].get("message") or {}
+        reply = msg.get("content")
+        if reply is None:
+            reply = ""
+        return {"ok": True, "enabled": True, "model": model, "reply": reply}
+    except urllib.error.HTTPError as e:
+        detail = e.read(200).decode("utf-8", "ignore")[:200]
+        return {"ok": False, "enabled": True, "model": model,
+                "error": "upstream_http_%d" % e.code, "detail": detail}
+    except Exception as e:
+        return {"ok": False, "enabled": True, "model": model,
+                "error": "upstream_error", "detail": str(e)[:200]}
 
 
 def indexnow_submit():
@@ -1677,6 +2067,177 @@ def get_music(search=None):
             raise
 
 
+# ---- 一言（hitokoto，免 key；后端缓存兜底官方 QPS 限制）----
+HK_CACHE_TTL = int(os.environ.get("HK_CACHE_TTL", "60"))
+HK_HOST = os.environ.get("HK_HOST", "https://v1.hitokoto.cn")
+_hk_lock = threading.Lock()
+_hk_cache = {"data": None, "ts": 0}
+_hk_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
+
+
+def _hk_get():
+    req = urllib.request.Request(HK_HOST + "/", headers={"User-Agent": "dashy/1.0"})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def fetch_hitokoto():
+    d = _hk_get()
+    return {
+        "ok": True,
+        "hitokoto": d.get("hitokoto") or "",
+        "from": d.get("from") or "",
+        "fromWho": d.get("from_who") or "",
+        "type": d.get("type"),
+        "uuid": d.get("uuid"),
+    }
+
+
+def get_hitokoto():
+    now = time.time()
+    with _hk_lock:
+        ent = _hk_cache
+        if ent["data"] and now - ent["ts"] < HK_CACHE_TTL:
+            out = dict(ent["data"])
+            out["source"] = "cache"
+            return out
+        try:
+            data = fetch_hitokoto()
+            _hk_cache["data"] = data
+            _hk_cache["ts"] = now
+            _hk_stat["calls"] += 1
+            _hk_stat["ok"] += 1
+            _hk_stat["last_err"] = None
+            out = dict(data)
+            out["source"] = "live"
+            return out
+        except Exception as e:
+            _hk_stat["calls"] += 1
+            _hk_stat["fail"] += 1
+            _hk_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+            _hk_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
+            if ent["data"]:
+                out = dict(ent["data"])
+                out["source"] = "stale"
+                return out
+            raise
+
+
+# ---- IP 归属地（ipwho.is，免 key；按 IP 缓存，未传 IP 时查访客本机出口）----
+GEO_CACHE_TTL = int(os.environ.get("GEO_CACHE_TTL", "300"))
+GEO_HOST = os.environ.get("GEO_HOST", "https://ipwho.is")
+_geo_lock = threading.Lock()
+_geo_cache = {}  # ip -> {"data":..., "ts":...}
+_geo_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
+_GEO_MAX_CACHE = 30
+_IPV4_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+_IPV6_RE = re.compile(r"^[0-9a-fA-F:]+$")
+
+
+def _valid_ip(ip):
+    if not ip:
+        return None
+    ip = ip.strip()
+    if _IPV4_RE.match(ip):
+        if all(0 <= int(p) <= 255 for p in ip.split(".")):
+            return ip
+        return None
+    if ":" in ip and _IPV6_RE.match(ip):
+        return ip
+    return None
+
+
+def _is_private_ip(ip):
+    """判断私有/保留/组播段，这类地址上游归属地库不返回，直接给友好提示。"""
+    if ":" in ip:
+        lo = ip.lower()
+        return ip in ("::1", "::") or lo.startswith(("fc", "fd", "fe80:"))
+    p = [int(x) for x in ip.split(".")]
+    if p[0] in (0, 10, 127):
+        return True
+    if p[0] == 169 and p[1] == 254:
+        return True
+    if p[0] == 172 and 16 <= p[1] <= 31:
+        return True
+    if p[0] == 192 and p[1] == 168:
+        return True
+    if p[0] == 100 and 64 <= p[1] <= 127:
+        return True
+    if p[0] == 192 and p[1] == 0:
+        return True
+    if p[0] == 198 and 18 <= p[1] <= 19:
+        return True
+    if p[0] >= 224:
+        return True
+    return False
+
+
+def _geo_get(ip):
+    req = urllib.request.Request("%s/%s" % (GEO_HOST, ip),
+                                headers={"User-Agent": "dashy/1.0"})
+    with urllib.request.urlopen(req, timeout=8) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def fetch_geo(ip):
+    d = _geo_get(ip)
+    if not d.get("success", True):
+        raise RuntimeError("geo upstream: %s" % d.get("message", "unknown"))
+    conn = d.get("connection") or {}
+    tz = d.get("timezone") or {}
+    flag = d.get("flag") or {}
+    return {
+        "ok": True,
+        "ip": d.get("ip") or ip,
+        "country": d.get("country") or "",
+        "region": d.get("region") or "",
+        "city": d.get("city") or "",
+        "flagEmoji": flag.get("emoji") or "",
+        "isp": conn.get("isp") or conn.get("org") or "",
+        "org": conn.get("org") or "",
+        "asn": conn.get("asn"),
+        "timezone": tz.get("id") or "",
+    }
+
+
+def get_geo(ip):
+    ip = _valid_ip(ip)
+    if not ip:
+        return {"ok": False, "reason": "invalid-ip"}
+    if _is_private_ip(ip):
+        return {"ok": False, "reason": "private-ip"}
+    now = time.time()
+    with _geo_lock:
+        ent = _geo_cache.get(ip)
+        if ent and ent["data"] and now - ent["ts"] < GEO_CACHE_TTL:
+            out = dict(ent["data"])
+            out["source"] = "cache"
+            return out
+        try:
+            data = fetch_geo(ip)
+            _geo_cache[ip] = {"data": data, "ts": now}
+            if len(_geo_cache) > _GEO_MAX_CACHE:
+                stale = sorted(_geo_cache, key=lambda k: _geo_cache[k]["ts"])
+                for k in stale[:len(_geo_cache) - _GEO_MAX_CACHE]:
+                    _geo_cache.pop(k, None)
+            _geo_stat["calls"] += 1
+            _geo_stat["ok"] += 1
+            _geo_stat["last_err"] = None
+            out = dict(data)
+            out["source"] = "live"
+            return out
+        except Exception as e:
+            _geo_stat["calls"] += 1
+            _geo_stat["fail"] += 1
+            _geo_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+            _geo_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
+            if ent and ent["data"]:
+                out = dict(ent["data"])
+                out["source"] = "stale"
+                return out
+            raise
+
+
 # 常见对外路径别名：单页应用统一回退到 index.html，前端按路径定位对应区块
 PAGE_ALIAS = {
     "/about": "index.html",
@@ -1754,6 +2315,27 @@ class Handler(BaseHTTPRequestHandler):
             return v.split(",")[0].strip() if v else ""
         return (first("X-Forwarded-For") or first("EO-Connecting-IP") or
                 first("X-Real-IP") or (self.client_address[0] if self.client_address else "-"))
+
+    def _rate_limited(self, ip):
+        """滑动窗口限流：超出窗口内最大次数则返回 True。"""
+        now = time.time()
+        with _rate_lock:
+            arr = [t for t in _rate_buckets.get(ip, []) if now - t < _RATE_WINDOW]
+            if len(arr) >= _RATE_MAX:
+                _rate_buckets[ip] = arr
+                return True
+            arr.append(now)
+            _rate_buckets[ip] = arr
+            # 顺带清理已过期的空桶，避免内存无限增长
+            for k in list(_rate_buckets):
+                v = _rate_buckets[k]
+                if not v or now - v[-1] > _RATE_WINDOW:
+                    _rate_buckets.pop(k, None)
+            return False
+
+    def _is_admin_path(self, path):
+        return (path.startswith("/admin/") or path.startswith("/api/admin/")
+                or path == "/api/access-log")
 
     def _write_access(self, code, length):
         try:
@@ -1890,8 +2472,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         q = urllib.parse.parse_qs(urlparse(self.path).query)
+        if not self._is_admin_path(path) and self._rate_limited(self._client_ip()):
+            self._send_json(429, {"ok": False, "error": "请求过于频繁，请稍后再试"},
+                            extra=[("Retry-After", "30")])
+            return
         # 后台管理页/接口在维护模式下仍可访问，便于退出维护
-        if not (path.startswith("/admin/") or path.startswith("/api/admin/")):
+        if not self._is_admin_path(path):
             conf = self._mt_conf()
             if MAINTENANCE or _mt_active(conf):
                 self._send_maintenance()
@@ -1921,6 +2507,13 @@ class Handler(BaseHTTPRequestHandler):
             with _site_lock:
                 self._send_json(200, {"ok": True, "site": _public_site(_load_site())})
             return
+        if path == "/api/ai/config":
+            self._send_json(200, {
+                "ok": True,
+                "enabled": bool(AI_ENABLED and AI_BASE_URL and AI_API_KEY),
+                "model": AI_MODEL,
+            })
+            return
         if path == "/api/admin/site":
             ok, _ = self._mt_auth(q)
             if not ok:
@@ -1936,6 +2529,16 @@ class Handler(BaseHTTPRequestHandler):
                 return
             admin = _load_admin()
             self._send_json(200, {"ok": True, "username": admin.get("username", "admin")})
+            return
+        if path == "/api/admin/host":
+            ok, _ = self._mt_auth(q)
+            if not ok:
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            try:
+                self._send_json(200, get_host_full())
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "host"})
             return
         if path == "/api/admin/stats":
             ok, _ = self._mt_auth(q)
@@ -2028,6 +2631,14 @@ class Handler(BaseHTTPRequestHandler):
             with _eq_lock:
                 self._send_json(200, dict(_eq_stat))
             return
+        if path == "/api/eq/history":
+            q = urllib.parse.parse_qs(urlparse(self.path).query)
+            try:
+                limit = int(q.get("limit", ["100"])[0])
+            except ValueError:
+                limit = 100
+            self._send_json(200, get_eq_history(limit))
+            return
         if path == "/api/nodes":
             try:
                 self._send_json(200, get_nodes())
@@ -2074,6 +2685,33 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 self._send_json(502, {"ok": False, "available": False, "error": "thermal"})
             return
+        if path == "/api/host":
+            try:
+                self._send_json(200, get_host())
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "host"})
+            return
+        if path == "/api/host/stats":
+            with _host_lock:
+                self._send_json(200, dict(_host_stat))
+            return
+        if path == "/api/host/now":
+            try:
+                self._send_json(200, get_host_now())
+            except Exception:
+                self._send_json(502, {"ok": False, "current": None})
+            return
+        if path == "/api/host/history":
+            q = urllib.parse.parse_qs(urlparse(self.path).query)
+            try:
+                limit = int(q.get("limit", ["0"])[0])
+            except ValueError:
+                limit = 0
+            try:
+                self._send_json(200, get_host_history(limit))
+            except Exception:
+                self._send_json(502, {"ok": False, "entries": []})
+            return
         if path == "/api/music":
             q = urllib.parse.parse_qs(urlparse(self.path).query)
             search = q.get("q", [""])[0].strip() or None
@@ -2082,7 +2720,33 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 self._send_json(502, {"ok": False, "error": "upstream", "tracks": []})
             return
+        if path == "/api/hitokoto":
+            try:
+                self._send_json(200, get_hitokoto())
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "upstream"})
+            return
+        if path == "/api/hitokoto/stats":
+            with _hk_lock:
+                self._send_json(200, dict(_hk_stat))
+            return
+        if path == "/api/geo":
+            q = urllib.parse.parse_qs(urlparse(self.path).query)
+            ip = q.get("ip", [""])[0].strip() or self._client_ip()
+            try:
+                self._send_json(200, get_geo(ip))
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "upstream"})
+            return
+        if path == "/api/geo/stats":
+            with _geo_lock:
+                self._send_json(200, dict(_geo_stat))
+            return
         if path == "/api/access-log":
+            ok, _ = self._mt_auth(q)
+            if not ok:
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
             q = urllib.parse.parse_qs(urlparse(self.path).query)
             try:
                 limit = int(q.get("lines", ["50"])[0])
@@ -2147,6 +2811,20 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             self._send(500, b"read error", "text/plain; charset=utf-8")
 
+    def _handle_ai_chat(self):
+        data = self._read_json()
+        if data is None:
+            self._send_json(400, {"ok": False, "error": "bad json"})
+            return
+        res = _ai_upstream_chat(data)
+        if res.get("ok"):
+            code = 200
+        elif res.get("error") == "ai_not_configured":
+            code = 503
+        else:
+            code = 502
+        self._send_json(code, res)
+
     def _handle_login(self):
         ip = self._client_ip()
         now = time.time()
@@ -2171,8 +2849,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         admin = _load_admin()
         ok_user = secrets.compare_digest(user, str(admin.get("username", "")))
-        ok_pwd = secrets.compare_digest(_hash_pwd(pwd, admin.get("salt", "")),
-                                        str(admin.get("pass_hash", "")))
+        ok_pwd = secrets.compare_digest(pwd, str(admin.get("password", "")))
         if not (ok_user and ok_pwd):
             with _admin_lock:
                 f = _fail.setdefault(ip, {"n": 0, "until": 0})
@@ -2201,6 +2878,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         q = urllib.parse.parse_qs(urlparse(self.path).query)
+        if not self._is_admin_path(path) and self._rate_limited(self._client_ip()):
+            self._send_json(429, {"ok": False, "error": "请求过于频繁，请稍后再试"},
+                            extra=[("Retry-After", "30")])
+            return
+        if path == "/api/ai/chat":
+            self._handle_ai_chat()
+            return
         if path == "/admin/login":
             self._handle_login()
             return
@@ -2257,22 +2941,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             admin = _load_admin()
             old = str(data.get("old_password", ""))
-            if not secrets.compare_digest(_hash_pwd(old, admin.get("salt", "")),
-                                          str(admin.get("pass_hash", ""))):
+            if not secrets.compare_digest(old, str(admin.get("password", ""))):
                 self._send_json(401, {"ok": False, "error": "旧密码不正确"})
                 return
             new_user = str(data.get("username", "")).strip()
             new_pass = str(data.get("password", ""))
+            global ADMIN_USER, ADMIN_PASS
             if new_user:
-                admin["username"] = new_user
+                ADMIN_USER = new_user
+                _env_set("ADMIN_USER", new_user)
             if new_pass:
-                salt = secrets.token_hex(16)
-                admin["salt"] = salt
-                admin["pass_hash"] = _hash_pwd(new_pass, salt)
-            with _admin_lock:
-                _save_admin(admin)
-            _admin_log("account-change", "ip=%s user=%s" % (self._client_ip(), admin["username"]))
-            self._send_json(200, {"ok": True, "username": admin["username"]})
+                ADMIN_PASS = new_pass
+                _env_set("ADMIN_PASS", new_pass)
+            _admin_log("account-change", "ip=%s user=%s" % (self._client_ip(), ADMIN_USER))
+            self._send_json(200, {"ok": True, "username": ADMIN_USER})
             return
 
         if path == "/api/admin/indexnow":
@@ -2321,6 +3003,8 @@ body{background:linear-gradient(160deg,#ffe6f0,#ffd9e8,#ffeef5);color:#4a2535;
   font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
 .card{background:#fff;border:1px solid #f6d3e2;border-radius:18px;padding:26px 22px;width:100%;max-width:360px;box-shadow:0 10px 30px rgba(224,75,143,.12)}
 h1{font-size:20px;margin-bottom:6px;text-align:center}
+.logo-img{display:block;width:96px;height:96px;border-radius:50%;object-fit:cover;
+  margin:0 auto 12px;border:2px solid #f6d3e2;box-shadow:0 6px 18px rgba(224,75,143,.18)}
 .note{font-size:12px;color:#9a6678;text-align:center;margin-bottom:18px}
 input{width:100%;background:#fff7fa;border:1px solid #f6d3e2;border-radius:11px;padding:11px 12px;font-size:14px;color:#4a2535;margin-bottom:12px}
 button{width:100%;background:#e04b8f;color:#fff;border:0;border-radius:11px;padding:12px;font-size:15px;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
@@ -2328,6 +3012,7 @@ button:disabled{opacity:.6;cursor:default}
 .msg{font-size:13px;color:#e04b8f;text-align:center;min-height:18px;margin-top:10px}
 </style></head><body>
 <div class="card">
+  <img class="logo-img" src="/admin-logo.png" alt="凌霄中枢">
   <h1>🔐 维护后台</h1>
   <div class="note">请输入账号密码登录</div>
   <form id="f">
@@ -2393,6 +3078,9 @@ button{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 button:disabled{opacity:.55;cursor:default}
 h1{font-size:21px;margin-bottom:4px}
 .note{font-size:12px;color:var(--sub);margin-bottom:14px;line-height:1.7}
+.admin-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px}
+.admin-head h1{margin:0}
+.admin-logo{width:46px;height:46px;border-radius:50%;object-fit:cover;border:2px solid var(--line);flex:none}
 .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
 .tabs button{background:var(--panel);border:1px solid var(--line);color:var(--sub);border-radius:11px;padding:8px 13px;font-size:13px;cursor:pointer}
 .tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
@@ -2431,7 +3119,10 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
 .win{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;border-bottom:1px dashed var(--line)}
 .win input[data-f=start],.win input[data-f=end]{width:150px}
 </style></head><body class="__BODY_CLS__"><div class="wrap">
-<h1>🛠️ 站点后台</h1>
+<div class="admin-head">
+  <h1>🛠️ 站点后台</h1>
+  <img class="admin-logo" src="/admin-logo.png" alt="凌霄中枢">
+</div>
 <div class="note">登录会话 12 小时有效；改动保存后即时生效。</div>
 <nav class="tabs">
   <button data-t="links" class="on">🔗 链接</button>
@@ -2460,12 +3151,14 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
     <label class="row">模块开关
       <label class="chk"><input type="checkbox" id="ap-mod-weather"> 天气</label>
       <label class="chk"><input type="checkbox" id="ap-mod-music"> 音乐</label>
-      <label class="chk"><input type="checkbox" id="ap-mod-access"> 最近访问</label>
       <label class="chk"><input type="checkbox" id="ap-mod-eq"> 地震目录</label>
       <label class="chk"><input type="checkbox" id="ap-mod-nodes"> 节点状态</label>
       <label class="chk"><input type="checkbox" id="ap-mod-prop"> 短波传播</label>
       <label class="chk"><input type="checkbox" id="ap-mod-domains"> 到期看板</label>
       <label class="chk"><input type="checkbox" id="ap-mod-thermal"> 服务器温度</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-host"> 整机负载</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-hitokoto"> 一言每日一句</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-geo"> IP 归属地查询</label>
       <label class="chk"><input type="checkbox" id="ap-mod-translate"> 站内翻译（中英互译）</label>
     </label>
     <div class="bar"><button class="act" id="save-appearance">保存外观</button></div>
@@ -2501,9 +3194,14 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
     <div class="msg" id="pw-msg"></div>
   </div>
   <div class="card">
+    <b>🖥️ 服务器资源明细（仅后台可见）</b>
+    <div id="host-box" class="empty">加载中…</div>
+  </div>
+  <div class="card">
     <b>🌡️ 服务器温度（详细）</b>
     <div id="th-box" class="empty">加载中…</div>
   </div>
+  <div class="card"><b>📋 访问日志（最近 50 条）</b><div id="access-logs" class="empty">加载中…</div></div>
   <div class="card"><b>操作日志</b><div class="log" id="op-logs">加载中…</div></div>
 </section>
 
@@ -2721,12 +3419,14 @@ function fillAppearance(){
   document.getElementById("ap-theme").value=SITE.theme||"pink";
   document.getElementById("ap-mod-weather").checked=!!SITE.modules.weather;
   document.getElementById("ap-mod-music").checked=!!SITE.modules.music;
-  document.getElementById("ap-mod-access").checked=!!SITE.modules.access;
   document.getElementById("ap-mod-eq").checked=!!SITE.modules.earthquake;
   document.getElementById("ap-mod-nodes").checked=!!SITE.modules.nodes;
   document.getElementById("ap-mod-prop").checked=!!SITE.modules.propagation;
   document.getElementById("ap-mod-domains").checked=!!SITE.modules.domains;
   document.getElementById("ap-mod-thermal").checked=SITE.modules.thermal!==false;
+  document.getElementById("ap-mod-host").checked=SITE.modules.host!==false;
+  document.getElementById("ap-mod-hitokoto").checked=SITE.modules.hitokoto!==false;
+  document.getElementById("ap-mod-geo").checked=SITE.modules.geo!==false;
   document.getElementById("ap-mod-translate").checked=!!SITE.modules.translate;
 }
 async function saveAppearance(ev){
@@ -2736,7 +3436,7 @@ async function saveAppearance(ev){
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
   SITE.theme=document.getElementById("ap-theme").value;
-  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,access:document.getElementById("ap-mod-access").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,translate:document.getElementById("ap-mod-translate").checked};
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,translate:document.getElementById("ap-mod-translate").checked};
   try{
     const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
     if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));
@@ -2802,6 +3502,40 @@ async function loadLogs(){
     const {data}=await apiFetch("/api/admin/logs");
     document.getElementById("op-logs").textContent=((data&&data.logs)||[]).join("\\n")||"暂无日志";
   }catch(e){document.getElementById("op-logs").textContent="日志加载失败";}
+}
+
+async function loadAccessLog(){
+  const box=document.getElementById("access-logs");
+  try{
+    const {data}=await apiFetch("/api/access-log?lines=50");
+    if(!data||!data.ok){box.innerHTML='<div class="empty">加载失败</div>';return;}
+    const rows=(data.entries||[]).map(e=>
+      '<tr><td>'+esc(e.time)+'</td><td>'+esc(e.ip)+'</td><td>'+esc(e.method)+'</td><td title="'+esc(e.ua||"")+'">'+esc(e.path)+'</td><td>'+esc(e.code)+'</td><td>'+esc(e.bytes)+'</td><td>'+esc(e.ms)+'</td></tr>'
+    ).join("")||'<tr><td colspan="7" class="empty">暂无访问记录</td></tr>';
+    box.innerHTML='<table><tr><th>时间</th><th>IP</th><th>方法</th><th>路径</th><th>状态</th><th>字节</th><th>耗时</th></tr>'+rows+'</table><div class="note">共 '+data.total+' 条 · 最近 '+(data.entries||[]).length+' 条</div>';
+  }catch(e){box.innerHTML='<div class="empty">加载失败：'+esc(e.message||"")+'</div>';}
+}
+
+// ===== 服务器资源明细（后台） =====
+async function loadHostAdmin(){
+  const box=document.getElementById("host-box");
+  try{
+    const {data:d}=await apiFetch("/api/admin/host");
+    if(!d||d.ok===false){ box.innerHTML='<div class="empty">整机指标不可用</div>'; return; }
+    const load=d.load||{}, cpu=d.cpu||{}, mem=d.mem||{}, temp=d.temp||{};
+    const rows=[];
+    if(cpu.model) rows.push(["CPU 型号", esc(cpu.model), null]);
+    if(cpu.cores!=null) rows.push(["逻辑线程", cpu.cores+" 线程", null]);
+    if(cpu.usage!=null) rows.push(["CPU 占用", cpu.usage+"%（空闲 "+(cpu.idle==null?"—":cpu.idle+"%")+"）", null]);
+    const over=cpu.cores!=null&&load.l1!=null&&load.l1>cpu.cores;
+    const lc=over?"#d9433a":"var(--sub)";
+    if(load.l1!=null) rows.push(["负载 1/5/15 分钟", load.l1+" / "+load.l5+" / "+load.l15+(over?"（过载）":""), lc]);
+    if(mem) rows.push(["内存", (mem.used_mb==null?"—":mem.used_mb+" / "+mem.total_mb+" MB")+"（可用 "+(mem.avail_mb==null?"—":mem.avail_mb+" MB")+"，使用率 "+(mem.used_pct==null?"—":mem.used_pct+"%")+"）", mem.used_pct>=80?"#d9433a":"var(--sub)"]);
+    if(temp.package!=null) rows.push(["CPU 封装温度", temp.package+" °C", thColorAdmin(temp.package)]);
+    if(temp.max!=null) rows.push(["最高核心温度", temp.max+" °C", thColorAdmin(temp.max)]);
+    box.innerHTML='<table><tr><th>项目</th><th>数值</th></tr>'+
+      rows.map(r=>'<tr><td>'+esc(r[0])+'</td><td style="color:'+(r[2]||'var(--sub)')+';font-weight:700">'+r[1]+'</td></tr>').join("")+'</table>';
+  }catch(e){ box.innerHTML='<div class="empty">明细加载失败：'+esc(e.message||"")+'</div>'; }
 }
 
 // ===== 服务器温度（详细） =====
@@ -2933,7 +3667,7 @@ async function init(){
   applyAdminTheme(SITE.theme);
   fillThemeSelect();
   renderLinks(); fillAppearance();
-  loadMt(); loadStats(); loadLogs(); loadPrewarm(); loadThermalAdmin();
+  loadMt(); loadStats(); loadLogs(); loadAccessLog(); loadPrewarm(); loadHostAdmin(); loadThermalAdmin();
 }
 init();
 </script></body></html>"""
@@ -3043,11 +3777,14 @@ def _prewarm_loop():
 
 
 def main():
+    _eq_history_load()
     # systemd 看门狗：后台线程周期喂狗；超时未喂由 systemd 杀掉重启
     wd_sec = int(os.environ.get("WATCHDOG_SEC", "30"))
     threading.Thread(target=_watchdog_loop, args=(max(5, wd_sec // 3),), daemon=True).start()
     threading.Thread(target=_indexnow_worker, daemon=True).start()
     threading.Thread(target=_prewarm_loop, daemon=True).start()
+    threading.Thread(target=_host_sample_loop, daemon=True).start()
+    threading.Thread(target=_host_metrics_loop, daemon=True).start()
 
     httpd = _make_server(HOST, PORT)
     print("dashy http on %s:%d" % (HOST, PORT))
