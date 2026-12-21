@@ -2372,8 +2372,8 @@ def _ai_upstream_chat(payload):
             resp = json.loads(r.read().decode("utf-8", "ignore") or "{}")
         msg = (resp.get("choices") or [{}])[0].get("message") or {}
         reply = msg.get("content")
-        if reply is None:
-            reply = ""
+        if not reply:
+            reply = msg.get("reasoning_content") or ""
         return {"ok": True, "enabled": True, "model": model, "reply": reply}
     except urllib.error.HTTPError as e:
         detail = e.read(200).decode("utf-8", "ignore")[:200]
