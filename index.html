@@ -261,6 +261,13 @@
   .eq-loc{font-family:var(--font-hand);font-size:14px;font-weight:600;}
   .eq-meta{font-size:12px;color:var(--sub);margin-top:2px;}
   .eq-src{margin-top:8px;color:var(--sub);font-size:11px;}
+  .ty-item{padding:8px;border-bottom:1px dashed var(--line);}
+  .ty-item:last-child{border-bottom:none;}
+  .ty-row{display:flex;align-items:center;gap:8px;}
+  .ty-name{font-family:var(--font-hand);font-size:14px;font-weight:600;}
+  .ty-type{flex:none;font-size:11px;border-radius:8px;padding:2px 8px;background:var(--panel2);color:var(--sub);}
+  .ty-meta{font-size:12px;color:var(--sub);margin-top:2px;}
+  .ty-item a{color:var(--acc);}
   .eq-hist-btn{margin-top:10px;width:100%;background:var(--acc-dim);color:var(--acc);
     border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px;cursor:pointer;}
   .eq-hist-btn:hover{border-color:var(--acc);}
@@ -513,6 +520,19 @@
     </div>
   </section>
 
+  <section id="typhoon" class="music open">
+    <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="m-icon">🌀</span>
+      <span class="m-title ty-title">台风活动 · Tropical Cyclone</span>
+      <span class="m-count" id="ty-count"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="m-body">
+      <div class="m-list" id="ty-list"><div class="m-empty">加载中…</div></div>
+      <div class="m-src ty-src">数据来自和风天气热带气旋接口（西北太平洋及南海），后端 1 小时缓存。</div>
+    </div>
+  </section>
+
   <section id="about" class="access">
     <div class="a-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="a-icon">ℹ️</span>
@@ -600,7 +620,7 @@ const FALLBACK_SECTIONS = [
 // ====== 配置结束 ======
 
 let SECTIONS = JSON.parse(JSON.stringify(FALLBACK_SECTIONS));
-let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true},groups:[]};
+let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,typhoon:true},groups:[]};
 
 // ====== 主题配色库（200+ 浅/深色系，按色相生成；粉色细分多款）======
 const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
@@ -746,6 +766,7 @@ function applySite(conf){
   const hst = document.getElementById("host"); if(hst) hst.style.display = mods.host === false ? "none" : "";
   const hk = document.getElementById("hitokoto"); if(hk) hk.style.display = mods.hitokoto === false ? "none" : "";
   const geo = document.getElementById("geo"); if(geo) geo.style.display = mods.geo === false ? "none" : "";
+  const ty = document.getElementById("typhoon"); if(ty) ty.style.display = mods.typhoon === false ? "none" : "";
   const tb = document.getElementById("translate-btn");
   if(tb) tb.style.display = mods.translate === true ? "block" : "none";
   if(mods.translate !== true) restoreTranslation();
@@ -778,8 +799,8 @@ async function loadSite(){
 const TR_ENDPOINT = "https://edge.microsoft.com/translate/translatetext";
 const TR_STATE = { dir: "zh", busy: false, orig: new Map(), cache: { "en": {}, "zh-Hans": {} } };
 const TR_SELECTORS = [".logo", "#announce", ".g-title", ".c-name", ".c-desc",
-  ".nd-title", ".sp-title", ".dm-title", ".eq-title", ".m-title", ".a-title", ".about-body p",
-  ".nd-src", ".sp-src", ".dm-src", ".eq-src", ".m-src", ".sp-sub"];
+  ".nd-title", ".sp-title", ".dm-title", ".eq-title", ".m-title", ".a-title", ".ty-title", ".about-body p",
+  ".nd-src", ".sp-src", ".dm-src", ".eq-src", ".m-src", ".ty-src", ".sp-sub"];
 const TR_SKIP = ".admin-link,.src-link,.wx-link";
 
 function trCollect(){
@@ -1205,6 +1226,45 @@ async function loadHitokoto(){
 }
 loadHitokoto();
 setInterval(loadHitokoto, 60*1000);
+
+// ====== 台风（热带气旋）活动 ======
+function renderTyphoon(d){
+  const box=document.getElementById("ty-list");
+  const cnt=document.getElementById("ty-count");
+  if(!box) return;
+  if(!d||!d.ok){
+    box.innerHTML='<div class="m-empty">台风数据暂不可用 / Unavailable</div>';
+    if(cnt) cnt.textContent="";
+    return;
+  }
+  const sts=d.storms||[];
+  if(cnt) cnt.textContent=sts.length?("活跃 "+sts.length):"";
+  if(!sts.length){
+    box.innerHTML='<div class="m-empty">当前西北太平洋及南海无活跃台风<br>No active tropical cyclone in the NW Pacific &amp; South China Sea.</div>';
+    return;
+  }
+  box.innerHTML=sts.map(function(s){
+    const coord=(s.lat&&s.lon)?(esc(s.lat)+"°N, "+esc(s.lon)+"°E"):"—";
+    const press=s.pressure?("中心气压 "+esc(s.pressure)+" hPa"):"";
+    const wind=s.windSpeed?("最大风速 "+esc(s.windSpeed)+" m/s"):"";
+    const mv=s.moveSpeed?("移动 "+esc(s.moveDir||"")+" "+esc(s.moveSpeed)+" km/h"):"";
+    const meta=[coord,press,wind,mv].filter(Boolean).join(" · ");
+    const link=s.fxLink?(' · <a href="'+esc(s.fxLink)+'" target="_blank" rel="noopener noreferrer">详情 Details</a>'):"";
+    return '<div class="ty-item">'+
+      '<div class="ty-row"><span class="ty-name">'+esc(s.name||"未命名 Unnamed")+'</span>'+
+      (s.type?'<span class="ty-type">'+esc(s.type)+'</span>':"")+'</div>'+
+      '<div class="ty-meta">'+meta+'</div>'+link+'</div>';
+  }).join("");
+}
+async function loadTyphoon(){
+  try{
+    const r=await fetch("/api/typhoon");
+    if(!r.ok) throw new Error("http "+r.status);
+    renderTyphoon(await r.json());
+  }catch(e){ renderTyphoon({ok:false}); }
+}
+loadTyphoon();
+setInterval(loadTyphoon, 30*60*1000);
 
 // AI 接口预留：上游配置好后，由对应卡片/交互调用；当前未绑定 UI
 async function callAI(payload){

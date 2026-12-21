@@ -16,6 +16,7 @@
     "host": true,
     "hitokoto": true,
     "geo": true,
+    "typhoon": true,
     "translate": false
   },
   "groups": [

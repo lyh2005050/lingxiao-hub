@@ -54,6 +54,7 @@ _EDGE_CACHE = {
     "/api/thermal": 30,
     "/api/host": 30,
     "/api/hitokoto": 60,
+    "/api/typhoon": 300,
 }
 
 # 后台登录会话（内存态，进程重启即失效，需重新登录）
@@ -361,7 +362,7 @@ def _default_site():
         "theme": "pink",
         "modules": {"weather": True, "music": True, "access": True, "earthquake": True,
                      "nodes": True, "propagation": True, "domains": True, "thermal": True,
-                     "host": True, "hitokoto": True, "geo": True, "translate": False},
+                     "host": True, "hitokoto": True, "geo": True, "typhoon": True, "translate": False},
         "groups": [
             {"id": "g1", "icon": "📡", "title": "无线电 / SDR", "links": [
                 {"id": "l1", "icon": "📡", "name": "just Jakob WebSDR", "url": "https://sdr2.justjakob.de/", "desc": "德国公开短波接收", "hidden": False, "pinned": False},
@@ -410,7 +411,7 @@ def _load_site():
             mods = data.get("modules")
             if isinstance(mods, dict):
                 for k in ("weather", "music", "access", "earthquake", "nodes",
-                      "propagation", "domains", "thermal", "host", "hitokoto", "geo"):
+                      "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon"):
                     site["modules"][k] = bool(mods.get(k, True))
                 site["modules"]["translate"] = bool(mods.get("translate", False))
             if isinstance(data.get("groups"), list):
@@ -471,7 +472,7 @@ def _clean_site(data):
     mods = data.get("modules")
     if isinstance(mods, dict):
         for k in ("weather", "music", "access", "earthquake", "nodes",
-                      "propagation", "domains", "thermal", "host", "hitokoto", "geo"):
+                      "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon"):
             out["modules"][k] = bool(mods.get(k, True))
         out["modules"]["translate"] = bool(mods.get("translate", False))
     groups = []
@@ -517,6 +518,12 @@ QW_HOST = os.environ.get("QW_HOST", "devapi.qweather.com")
 QW_LOC = os.environ.get("QW_LOC", "111.7012,40.7925")  # 经度,纬度（呼和浩特赛罕区）
 QW_CACHE_TTL = int(os.environ.get("QW_CACHE_TTL", "120"))  # 成功结果缓存秒数，窗口内不回源和风
 OM_AIR_HOST = os.environ.get("OM_AIR_HOST", "air-quality-api.open-meteo.com")  # 免 key 空气质量源
+
+# ---- 台风（热带气旋）：复用和风 QW_KEY/QW_HOST，西北太平洋 NP 流域 ----
+TY_CACHE_TTL = int(os.environ.get("TY_CACHE_TTL", "3600"))  # 台风变化慢，1 小时缓存
+_ty_lock = threading.Lock()
+_ty_cache = {}  # "default" -> {"data":..., "ts":...}
+_ty_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
 
 # ---- AI 对话预留（未配置上游时接口返回占位，不向外发出请求）----
 # 端点/密钥只留在后端，不下发前端；key 不在任何响应里回显。
@@ -860,6 +867,87 @@ def get_weather(loc=None):
                 _filter_alerts(out)
                 return out
             raise
+
+
+def _ty_fetch():
+    """回源和风热带气旋：先取 NP 流域当前年台风列表，再为活跃台风取实况路径。"""
+    year = datetime.now().year
+    lst = _qw_get("/v7/tropical/storm-list",
+                  {"key": QW_KEY, "basin": "NP", "year": str(year)})
+    if lst.get("code") != "200":
+        raise RuntimeError("typhoon list code " + str(lst.get("code")))
+    storms = lst.get("storm") or []
+    active = [s for s in storms if str(s.get("isActive")) == "1"]
+    out_storms = []
+    for s in active:
+        sid = s.get("id")
+        if not sid:
+            continue
+        base = {
+            "id": sid, "name": s.get("name"), "type": None,
+            "lat": None, "lon": None, "pressure": None, "windSpeed": None,
+            "moveSpeed": None, "moveDir": None, "move360": None,
+            "isActive": "1", "pubTime": None,
+            "fxLink": lst.get("fxLink"),
+        }
+        try:
+            tr = _qw_get("/v7/tropical/storm-track",
+                         {"key": QW_KEY, "stormid": sid})
+            now = tr.get("now") or {}
+            base.update({
+                "type": now.get("type"),
+                "lat": now.get("lat"),
+                "lon": now.get("lon"),
+                "pressure": now.get("pressure"),
+                "windSpeed": now.get("windSpeed"),
+                "moveSpeed": now.get("moveSpeed"),
+                "moveDir": now.get("moveDir"),
+                "move360": now.get("move360"),
+                "isActive": str(tr.get("isActive", "1")),
+                "pubTime": now.get("pubTime"),
+                "fxLink": tr.get("fxLink") or lst.get("fxLink"),
+            })
+        except Exception:
+            pass  # 单条实况失败，保留列表基本信息，不阻断其余台风
+        out_storms.append(base)
+    return {
+        "ok": True,
+        "updateTime": lst.get("updateTime"),
+        "count": len(out_storms),
+        "storms": out_storms,
+        "fxLink": lst.get("fxLink"),
+    }
+
+
+def get_typhoon():
+    """带缓存与单飞：窗口内复用成功结果；上游失败兜底上次成功数据；再失败返回空态。"""
+    now = time.time()
+    with _ty_lock:
+        ent = _ty_cache.get("default")
+        if ent and now - ent["ts"] < TY_CACHE_TTL:
+            out = dict(ent["data"])
+            out["source"] = "cache"
+            return out
+        try:
+            data = _ty_fetch()
+            _ty_cache["default"] = {"data": data, "ts": now}
+            _ty_stat["calls"] += 1
+            _ty_stat["ok"] += 1
+            _ty_stat["last_err"] = None
+            out = dict(data)
+            out["source"] = "live"
+            return out
+        except Exception as e:
+            _ty_stat["calls"] += 1
+            _ty_stat["fail"] += 1
+            _ty_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+            _ty_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
+            if ent:
+                out = dict(ent["data"])
+                out["source"] = "stale"
+                return out
+            return {"ok": False, "storms": [], "count": 0,
+                    "source": "fallback", "error": "typhoon"}
 
 
 def _haversine_km(lon1, lat1, lon2, lat2):
@@ -2623,6 +2711,12 @@ class Handler(BaseHTTPRequestHandler):
             with _qw_lock:
                 self._send_json(200, dict(_qw_stat))
             return
+        if path == "/api/typhoon":
+            try:
+                self._send_json(200, get_typhoon())
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "upstream"})
+            return
         if path == "/api/eq":
             try:
                 self._send_json(200, get_earthquakes())
@@ -3161,6 +3255,7 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
       <label class="chk"><input type="checkbox" id="ap-mod-host"> 整机负载</label>
       <label class="chk"><input type="checkbox" id="ap-mod-hitokoto"> 一言每日一句</label>
       <label class="chk"><input type="checkbox" id="ap-mod-geo"> IP 归属地查询</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-typhoon"> 台风活动</label>
       <label class="chk"><input type="checkbox" id="ap-mod-translate"> 站内翻译（中英互译）</label>
     </label>
     <div class="bar"><button class="act" id="save-appearance">保存外观</button></div>
@@ -3429,6 +3524,7 @@ function fillAppearance(){
   document.getElementById("ap-mod-host").checked=SITE.modules.host!==false;
   document.getElementById("ap-mod-hitokoto").checked=SITE.modules.hitokoto!==false;
   document.getElementById("ap-mod-geo").checked=SITE.modules.geo!==false;
+  document.getElementById("ap-mod-typhoon").checked=SITE.modules.typhoon!==false;
   document.getElementById("ap-mod-translate").checked=!!SITE.modules.translate;
 }
 async function saveAppearance(ev){
@@ -3438,7 +3534,7 @@ async function saveAppearance(ev){
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
   SITE.theme=document.getElementById("ap-theme").value;
-  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,translate:document.getElementById("ap-mod-translate").checked};
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,typhoon:document.getElementById("ap-mod-typhoon").checked,translate:document.getElementById("ap-mod-translate").checked};
   try{
     const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
     if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));
