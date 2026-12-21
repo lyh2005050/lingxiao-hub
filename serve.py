@@ -2321,6 +2321,20 @@ _in_lock = threading.Lock()
 _in_last = {"ts": 0, "ok": None, "code": None, "count": 0, "detail": ""}
 
 
+def _ai_summary():
+    """后台 AI 配置摘要：密钥只回显尾号，不返回完整值。"""
+    key = AI_API_KEY or ""
+    tail = ("…" + key[-4:]) if len(key) >= 4 else ("已设置" if key else "")
+    return {
+        "enabled": bool(AI_ENABLED and AI_BASE_URL and key),
+        "base_url": AI_BASE_URL,
+        "model": AI_MODEL,
+        "timeout": AI_TIMEOUT,
+        "key_set": bool(key),
+        "key_tail": tail,
+    }
+
+
 def _ai_upstream_chat(payload):
     """预留：向后端 AI 网关（OpenAI 兼容接口）转发一次对话请求。
     未启用或未配置端点/密钥时返回占位，不发出网络请求。
@@ -2954,6 +2968,13 @@ class Handler(BaseHTTPRequestHandler):
             admin = _load_admin()
             self._send_json(200, {"ok": True, "username": admin.get("username", "admin")})
             return
+        if path == "/api/admin/ai":
+            ok, _ = self._mt_auth(q)
+            if not ok:
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            self._send_json(200, {"ok": True, **_ai_summary()})
+            return
         if path == "/api/admin/host":
             ok, _ = self._mt_auth(q)
             if not ok:
@@ -3429,6 +3450,44 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "username": ADMIN_USER})
             return
 
+        if path == "/api/admin/ai":
+            data = self._read_json()
+            if data is None:
+                self._send_json(400, {"ok": False, "error": "bad json"})
+                return
+            global AI_ENABLED, AI_BASE_URL, AI_API_KEY, AI_MODEL, AI_TIMEOUT
+            base_url = str(data.get("base_url", "")).strip().rstrip("/")
+            model = str(data.get("model", "")).strip()
+            new_key = str(data.get("api_key", "")).strip()
+            try:
+                timeout = float(data.get("timeout", AI_TIMEOUT))
+            except (TypeError, ValueError):
+                timeout = AI_TIMEOUT
+            timeout = min(max(timeout, 5), 120)
+            if base_url:
+                AI_BASE_URL = base_url
+                _env_set("AI_BASE_URL", base_url)
+            if new_key:
+                AI_API_KEY = new_key
+                _env_set("AI_API_KEY", new_key)
+            if model:
+                AI_MODEL = model
+                _env_set("AI_MODEL", model)
+            AI_TIMEOUT = timeout
+            _env_set("AI_TIMEOUT", str(int(timeout)) if timeout == int(timeout) else str(timeout))
+            AI_ENABLED = 1
+            _env_set("AI_ENABLED", "1")
+            _admin_log("ai-config", "ip=%s model=%s" % (self._client_ip(), AI_MODEL))
+            self._send_json(200, {"ok": True, **_ai_summary()})
+            return
+
+        if path == "/api/admin/ai/test":
+            t0 = time.time()
+            res = _ai_upstream_chat({"message": "你好，用一句话介绍你自己。"})
+            res["ms"] = round((time.time() - t0) * 1000)
+            self._send_json(200 if res.get("ok") else 502, res)
+            return
+
         if path == "/api/admin/indexnow":
             res = indexnow_submit()
             with _in_lock:
@@ -3652,6 +3711,26 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
 </section>
 
 <section id="t-ai" class="tab">
+  <div class="card">
+    <b>接入配置</b>
+    <div class="note" id="ai-cfg-status">加载中…</div>
+    <label class="row">接口端点
+      <input id="ai-base-url" style="flex:1" placeholder="https://api.example.com（不含 /chat/completions）" autocomplete="off">
+    </label>
+    <label class="row">API 密钥
+      <input id="ai-api-key" type="password" style="flex:1" placeholder="留空保持原密钥不变" autocomplete="off">
+    </label>
+    <label class="row">模型名
+      <input id="ai-model" style="flex:1" placeholder="如 bailu-2.9-preview / deepseek-chat" autocomplete="off">
+    </label>
+    <label class="row">超时（秒）
+      <input id="ai-timeout" type="number" min="5" max="120" style="flex:1" value="30">
+    </label>
+    <div class="bar">
+      <button class="act" id="ai-save">保存配置</button>
+      <button class="ghost" id="ai-test">测试连接</button>
+    </div>
+  </div>
   <div class="card">
     <div class="note" id="ai-status">连接中…</div>
     <div id="ai-log" style="display:flex;flex-direction:column;gap:10px;margin:12px 0;max-height:320px;overflow-y:auto">
@@ -3963,6 +4042,59 @@ function aiBubble(role,text){
   AI_LOG.appendChild(d);
   AI_LOG.scrollTop=AI_LOG.scrollHeight;
 }
+function aiCfgStatusLine(d){
+  if(!d) return "";
+  const cfg=d.enabled?"已配置":"未配置";
+  const key=d.key_set?("密钥 "+(d.key_tail||"已设置")):"未填密钥";
+  return "上游："+cfg+" · 模型："+(d.model||"—")+" · "+key;
+}
+async function loadAiConfig(){
+  const st=document.getElementById("ai-cfg-status");
+  try{
+    const {data}=await apiFetch("/api/admin/ai");
+    if(data&&data.ok){
+      document.getElementById("ai-base-url").value=data.base_url||"";
+      document.getElementById("ai-model").value=data.model||"";
+      document.getElementById("ai-timeout").value=data.timeout||30;
+      document.getElementById("ai-api-key").value="";
+      st.textContent=aiCfgStatusLine(data);
+    }
+  }catch(e){st.textContent="配置获取失败："+e.message;}
+}
+async function saveAiConfig(ev){
+  const restore=busy(ev&&ev.currentTarget);
+  const body={
+    base_url:document.getElementById("ai-base-url").value.trim(),
+    api_key:document.getElementById("ai-api-key").value.trim(),
+    model:document.getElementById("ai-model").value.trim(),
+    timeout:document.getElementById("ai-timeout").value
+  };
+  try{
+    const {data}=await apiFetch("/api/admin/ai",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    if(data&&data.ok){
+      document.getElementById("ai-api-key").value="";
+      document.getElementById("ai-cfg-status").textContent=aiCfgStatusLine(data);
+      msg("AI 配置已保存");
+      loadAiStatus();
+    }else msg("保存失败："+((data&&data.error)||""));
+  }catch(e){msg(e.message||"保存失败");}
+  restore();
+}
+async function testAi(ev){
+  const restore=busy(ev&&ev.currentTarget);
+  const st=document.getElementById("ai-cfg-status");
+  try{
+    const {data}=await apiFetch("/api/admin/ai/test",{method:"POST"});
+    if(data&&data.ok){
+      st.textContent="连接成功 · 耗时 "+(data.ms||"?")+" ms · 回复："+(String(data.reply||"").slice(0,40));
+    }else{
+      st.textContent="测试失败："+aiErrText(data);
+    }
+  }catch(e){st.textContent="测试失败："+e.message;}
+  restore();
+}
+document.getElementById("ai-save").onclick=saveAiConfig;
+document.getElementById("ai-test").onclick=testAi;
 async function loadAiStatus(){
   const st=document.getElementById("ai-status");
   try{
@@ -4233,6 +4365,7 @@ async function init(){
   renderLinks(); fillAppearance();
   loadMt(); loadStats(); loadLogs(); loadAccessLog(); loadPrewarm(); loadHostAdmin(); loadThermalAdmin();
   loadAiStatus();
+  loadAiConfig();
 }
 init();
 </script></body></html>"""
