@@ -725,6 +725,64 @@ def _pm25_level(v):
     return "严重污染", "#7a1f1f"
 
 
+# 国标 AQI 分段限值（HJ 633）：(浓度下限, 浓度上限, IAQI 下限, IAQI 上限)
+_PM25_BP = [(0, 35, 0, 50), (35, 75, 50, 100), (75, 115, 100, 150),
+            (115, 150, 150, 200), (150, 250, 200, 300), (250, 350, 300, 400),
+            (350, 500, 400, 500)]
+_PM10_BP = [(0, 50, 0, 50), (50, 150, 50, 100), (150, 250, 100, 150),
+            (250, 350, 150, 200), (350, 420, 200, 300), (420, 500, 300, 400),
+            (500, 600, 400, 500)]
+
+
+def _iaqi(c, bp):
+    """按分段限值线性插值单项 IAQI。"""
+    if c is None:
+        return None
+    try:
+        c = float(c)
+    except (TypeError, ValueError):
+        return None
+    if c <= 0:
+        return 0
+    for lo, hi, ilo, ihi in bp:
+        if c <= hi:
+            return round((ihi - ilo) / (hi - lo) * (c - lo) + ilo)
+    return 500
+
+
+def _aqi_level(aqi):
+    if aqi <= 50:
+        return "优", "#2e9e6b"
+    if aqi <= 100:
+        return "良", "#f0b429"
+    if aqi <= 150:
+        return "轻度污染", "#f08a24"
+    if aqi <= 200:
+        return "中度污染", "#e0453a"
+    if aqi <= 300:
+        return "重度污染", "#7a3fa0"
+    return "严重污染", "#6b1f1f"
+
+
+def _aqi_from_pm(pm25, pm10):
+    """由 PM2.5/PM10 估算国标 AQI：取单项 IAQI 最大者，返回等级、配色与首要污染物。"""
+    cand = []
+    i25 = _iaqi(pm25, _PM25_BP)
+    i10 = _iaqi(pm10, _PM10_BP)
+    if i25 is not None:
+        cand.append((i25, "PM2.5"))
+    if i10 is not None:
+        cand.append((i10, "PM10"))
+    if not cand:
+        return None
+    iaqi, primary = max(cand, key=lambda x: x[0])
+    aqi = int(iaqi)
+    cat, color = _aqi_level(aqi)
+    if aqi <= 50:
+        primary = "—"
+    return {"aqi": aqi, "category": cat, "color": color, "primary": primary}
+
+
 def _fetch_air_om(loc):
     parts = (loc.split(",") + [None, None])[:2]
     lon, lat = parts[0], parts[1]
@@ -741,8 +799,9 @@ def _fetch_air_om(loc):
     pm25, pm10 = cur.get("pm2_5"), cur.get("pm10")
     if pm25 is None and pm10 is None:
         return None
-    cat, color = _pm25_level(pm25)
-    return {"aqi": None, "category": cat, "color": color, "primary": "", "pm25": pm25, "pm10": pm10}
+    a = _aqi_from_pm(pm25, pm10) or {}
+    return {"aqi": a.get("aqi"), "category": a.get("category"), "color": a.get("color"),
+            "primary": a.get("primary", ""), "pm25": pm25, "pm10": pm10}
 
 
 def _norm_alert(a):

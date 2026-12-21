@@ -1095,11 +1095,16 @@ function renderAir(air){
   if(!air||(air.pm25==null&&air.pm10==null)){box.innerHTML="";box.classList.remove("show");return;}
   const pm25=air.pm25==null?"--":Math.round(Number(air.pm25));
   const pm10=air.pm10==null?"--":Math.round(Number(air.pm10));
+  const aqi=air.aqi==null?"—":air.aqi;
   const color=air.color||"#8b95a7", cat=air.category||"暂无";
+  const primary=air.primary||"—";
   box.innerHTML=
-    '<div class="air-card"><div class="a-label">PM2.5 空气质量</div>'+
-    '<div class="a-main"><span class="a-val">'+esc(String(pm25))+'</span><span class="a-unit">μg/m³</span>'+
+    '<div class="air-card"><div class="a-label">空气质量 AQI</div>'+
+    '<div class="a-main"><span class="a-val">'+esc(String(aqi))+'</span>'+
     '<span class="a-cat" style="background:'+color+'">'+esc(cat)+'</span></div>'+
+    '<div class="a-sub">首要污染物 '+esc(primary)+'</div></div>'+
+    '<div class="air-card"><div class="a-label">颗粒物浓度</div>'+
+    '<div class="a-main"><span class="a-val">'+esc(String(pm25))+'</span><span class="a-unit">PM2.5 μg/m³</span></div>'+
     '<div class="a-sub">PM10 '+esc(String(pm10))+' μg/m³</div></div>';
   box.classList.add("show");
 }
