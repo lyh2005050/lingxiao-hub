@@ -2368,17 +2368,55 @@ JM_HOST = os.environ.get("JM_HOST", "api.jamendo.com")
 JM_CACHE_TTL = int(os.environ.get("JM_CACHE_TTL", "300"))  # 成功结果缓存秒数，省 API 额度
 JM_LIMIT = int(os.environ.get("JM_LIMIT", "12"))
 
-# ---- 电台直播流：静态台单；前端 <audio> 直连播放，本站不中转音频 ----
-# fmt: mp3 兼容性最好；hls 部分浏览器（尤其安卓 Chrome）无法原生播放，慎入
+# ---- 电台直播流：静态台单；mp3 前端直连，hls 由本站后端代理为裸 AAC 流 ----
+# fmt: mp3 兼容性最好；hls 分片为 ADTS AAC，后端逐片转发，浏览器原生 <audio> 即可播
 RADIO_STATIONS = [
     {"id": "zgzs", "name": "中国之声", "desc": "新闻 · 普通话", "fmt": "mp3",
      "emoji": "📻", "url": "https://lhttp.qtfm.cn/live/15318317/64k.mp3"},
+    {"id": "rti3", "name": "RTI 台湾之音", "desc": "对外广播 · 华语", "fmt": "hls",
+     "emoji": "🌏", "url": "https://streamak0138.akamaized.net/live0138lh-mbm9/_definst_/rti3/chunklist.m3u8"},
+    {"id": "rti5", "name": "RTI 亚洲语言台", "desc": "对外广播 · 多语种", "fmt": "hls",
+     "emoji": "🌐", "url": "https://streamak0138.akamaized.net/live0138lh-mbm9/_definst_/rti5/chunklist.m3u8"},
 ]
 
 
+def _radio_by_id(rid):
+    for s in RADIO_STATIONS:
+        if s["id"] == rid:
+            return s
+    return None
+
+
 def get_radio():
-    """返回电台直播流列表（静态配置，不向上游发请求）。"""
-    return {"ok": True, "stations": RADIO_STATIONS}
+    """返回电台直播流列表；hls 台附带本站代理流地址，mp3 台给直链。"""
+    out = []
+    for s in RADIO_STATIONS:
+        item = dict(s)
+        if s["fmt"] in ("hls", "aac"):
+            item["stream"] = "/api/radio/stream?id=%s" % s["id"]
+        out.append(item)
+    return {"ok": True, "stations": out}
+
+
+def _radio_hls_segments(m3u8_url):
+    """拉取 HLS 清单，解析出 [(分片绝对地址, 秒数), ...]，按播放顺序。"""
+    req = urllib.request.Request(m3u8_url, headers={"User-Agent": "dashy/1.0"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        text = r.read().decode("utf-8", "replace")
+    base = m3u8_url.rsplit("/", 1)[0] + "/"
+    segs, dur = [], 10.0
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("#EXTINF:"):
+            try:
+                dur = float(line.split(":", 1)[1].rstrip(",").strip())
+            except ValueError:
+                dur = 10.0
+        elif line and not line.startswith("#"):
+            seg = line if line.startswith("http") else urllib.parse.urljoin(base, line)
+            segs.append((seg, dur))
+            dur = 10.0
+    return segs
 
 # ===== IndexNow 主动推送 =====
 IN_KEY = os.environ.get("IN_KEY", "")
@@ -2903,6 +2941,55 @@ class Handler(BaseHTTPRequestHandler):
             with _sse_lock:
                 _sse_subs.discard(q)
 
+    def _handle_radio_stream(self, q):
+        """后端代理 HLS 直播：逐片拉取 ADTS AAC 分片并持续转发给浏览器，免前端解码库。"""
+        rid = q.get("id", [""])[0].strip()
+        station = _radio_by_id(rid)
+        if not station or station["fmt"] not in ("hls", "aac"):
+            self._send_json(404, {"ok": False, "error": "电台不存在"})
+            return
+        m3u8 = station["url"]
+        last = None
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/aac")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            while True:
+                try:
+                    segs = _radio_hls_segments(m3u8)
+                except Exception:
+                    time.sleep(2)
+                    continue
+                if not segs:
+                    time.sleep(2)
+                    continue
+                if last:
+                    try:
+                        idx = next(i for i, (u, _) in enumerate(segs) if u == last)
+                        segs = segs[idx + 1:]
+                    except StopIteration:
+                        segs = segs[-1:]  # 旧分片已滚出直播窗口，取最新一片续播
+                for seg, dur in segs:
+                    try:
+                        req = urllib.request.Request(seg, headers={"User-Agent": "dashy/1.0"})
+                        with urllib.request.urlopen(req, timeout=10) as r:
+                            data = r.read()
+                        if data:
+                            self.wfile.write(data)
+                            self.wfile.flush()
+                        last = seg
+                    except Exception:
+                        continue  # 单片拉取失败则跳过，保活连接不断
+                    time.sleep(max(0.0, dur - 1.5))
+                time.sleep(1.0)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        except Exception:
+            pass
+
     def _send_maintenance(self):
         try:
             with open(MAINTENANCE_PAGE, "rb") as f:
@@ -3279,6 +3366,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, get_music(search))
             except Exception:
                 self._send_json(502, {"ok": False, "error": "upstream", "tracks": []})
+            return
+        if path == "/api/radio/stream":
+            self._handle_radio_stream(q)
             return
         if path == "/api/radio":
             self._send_json(200, get_radio())

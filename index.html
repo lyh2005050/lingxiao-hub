@@ -500,7 +500,7 @@
     </div>
     <div class="m-body">
       <div class="m-list" id="radio-list"></div>
-      <div class="m-src">直播流为各电台公开网络音频，本站不中转、不存储音频；部分浏览器可能不支持 HLS 格式。</div>
+      <div class="m-src">直播流为各电台公开网络音频，本站不中转、不存储音频；HLS 流由浏览器解码播放。</div>
     </div>
   </section>
 
@@ -1241,6 +1241,14 @@ const MUSIC_INTERVAL = 10 * 60 * 1000;
 const audioPlayer = new Audio();
 let currentBtn = null;
 
+// 通用切流：mp3 直链与本站代理的裸 AAC 流都直接挂载原生 <audio>
+function playStream(src, btn){
+  if(currentBtn) currentBtn.textContent = "▶";
+  audioPlayer.src = src;
+  audioPlayer.play().catch(function(){});
+  btn.textContent = "⏸"; currentBtn = btn;
+}
+
 function fmtDur(s){
   s = Number(s || 0);
   if(!s) return "";
@@ -1325,7 +1333,9 @@ function renderRadio(d){
   if(!stations.length){ box.innerHTML = '<div class="m-empty">暂无电台</div>'; return; }
   box.innerHTML = stations.map(function(s){
     const emoji = s.emoji || "📻";
-    const fmt = s.fmt ? " · " + esc(s.fmt.toUpperCase()) : "";
+    const src = s.stream || s.url || "";
+    const fmtText = s.fmt === "mp3" ? "MP3" : "直播流";
+    const fmt = " · " + fmtText;
     return '<div class="m-row">' +
       '<div class="m-cover">' + esc(emoji) + '</div>' +
       '<div class="m-info">' +
@@ -1333,7 +1343,7 @@ function renderRadio(d){
         '<div class="m-artist">' + esc(s.desc || "") + fmt + '</div>' +
       '</div>' +
       '<div class="m-actions">' +
-        '<button class="m-btn" data-audio="' + esc(s.url || "") + '">▶</button>' +
+        '<button class="m-btn" data-audio="' + esc(src) + '">▶</button>' +
       '</div>' +
     '</div>';
   }).join("");
@@ -1344,10 +1354,7 @@ function renderRadio(d){
       if(currentBtn === btn && !audioPlayer.paused){
         audioPlayer.pause(); btn.textContent = "▶"; return;
       }
-      if(currentBtn) currentBtn.textContent = "▶";
-      audioPlayer.src = src;
-      audioPlayer.play().catch(function(){});
-      btn.textContent = "⏸"; currentBtn = btn;
+      playStream(src, btn);
     });
   });
 }
