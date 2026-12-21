@@ -54,6 +54,7 @@ _EDGE_CACHE = {
     "/api/thermal": 30,
     "/api/host": 30,
     "/api/hitokoto": 60,
+    "/api/radio": 300,
     "/api/typhoon": 300,
     "/api/global-cyclone": 300,
     "/api/xw/obs": 120,
@@ -365,7 +366,7 @@ def _default_site():
         "footer": "改链接：在后台「链接管理」里增删改；天气数据由本机后端代理获取。",
         "announcement": "",
         "theme": "pink",
-        "modules": {"weather": True, "music": True, "access": True, "earthquake": True,
+        "modules": {"weather": True, "music": True, "radio": True, "access": True, "earthquake": True,
                      "nodes": True, "propagation": True, "domains": True, "thermal": True,
                      "host": True, "hitokoto": True, "geo": True, "typhoon": True,
                      "globalCyclone": True, "xwOb": True, "xwFc": True, "xwAir": True,
@@ -417,7 +418,7 @@ def _load_site():
                     site[k] = str(data[k])
             mods = data.get("modules")
             if isinstance(mods, dict):
-                for k in ("weather", "music", "access", "earthquake", "nodes",
+                for k in ("weather", "music", "radio", "access", "earthquake", "nodes",
                       "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon",
                       "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt", "ai"):
                     site["modules"][k] = bool(mods.get(k, k != "ai"))
@@ -479,7 +480,7 @@ def _clean_site(data):
     out["theme"] = theme if re.fullmatch(r"[A-Za-z0-9\-]{1,32}", theme) else "pink"
     mods = data.get("modules")
     if isinstance(mods, dict):
-        for k in ("weather", "music", "access", "earthquake", "nodes",
+        for k in ("weather", "music", "radio", "access", "earthquake", "nodes",
                       "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon",
                       "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt", "ai"):
             out["modules"][k] = bool(mods.get(k, k != "ai"))
@@ -2367,6 +2368,18 @@ JM_HOST = os.environ.get("JM_HOST", "api.jamendo.com")
 JM_CACHE_TTL = int(os.environ.get("JM_CACHE_TTL", "300"))  # 成功结果缓存秒数，省 API 额度
 JM_LIMIT = int(os.environ.get("JM_LIMIT", "12"))
 
+# ---- 电台直播流：静态台单；前端 <audio> 直连播放，本站不中转音频 ----
+# fmt: mp3 兼容性最好；hls 部分浏览器（尤其安卓 Chrome）无法原生播放，慎入
+RADIO_STATIONS = [
+    {"id": "zgzs", "name": "中国之声", "desc": "新闻 · 普通话", "fmt": "mp3",
+     "emoji": "📻", "url": "https://lhttp.qtfm.cn/live/15318317/64k.mp3"},
+]
+
+
+def get_radio():
+    """返回电台直播流列表（静态配置，不向上游发请求）。"""
+    return {"ok": True, "stations": RADIO_STATIONS}
+
 # ===== IndexNow 主动推送 =====
 IN_KEY = os.environ.get("IN_KEY", "")
 IN_SITE = os.environ.get("IN_SITE", "https://example.com")
@@ -3267,6 +3280,9 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 self._send_json(502, {"ok": False, "error": "upstream", "tracks": []})
             return
+        if path == "/api/radio":
+            self._send_json(200, get_radio())
+            return
         if path == "/api/hitokoto":
             try:
                 self._send_json(200, get_hitokoto())
@@ -3745,6 +3761,7 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
     <label class="row">模块开关
       <label class="chk"><input type="checkbox" id="ap-mod-weather"> 天气</label>
       <label class="chk"><input type="checkbox" id="ap-mod-music"> 音乐</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-radio"> 电台直播流</label>
       <label class="chk"><input type="checkbox" id="ap-mod-eq"> 地震目录</label>
       <label class="chk"><input type="checkbox" id="ap-mod-nodes"> 节点状态</label>
       <label class="chk"><input type="checkbox" id="ap-mod-prop"> 短波传播</label>
@@ -3883,7 +3900,7 @@ document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{
   document.getElementById("t-"+b.dataset.t).classList.add("on");
 });
 
-let SITE={title:"",subtitle:"",footer:"",announcement:"",theme:"pink",modules:{weather:true,music:true,access:true},groups:[]};
+let SITE={title:"",subtitle:"",footer:"",announcement:"",theme:"pink",modules:{weather:true,music:true,radio:true,access:true},groups:[]};
 let MT={enabled:false,windows:[]};
 // ====== 主题配色库（200+ 浅/深色系，按色相生成）======
 const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
@@ -4053,6 +4070,7 @@ function fillAppearance(){
   document.getElementById("ap-theme").value=SITE.theme||"pink";
   document.getElementById("ap-mod-weather").checked=!!SITE.modules.weather;
   document.getElementById("ap-mod-music").checked=!!SITE.modules.music;
+  document.getElementById("ap-mod-radio").checked=!!SITE.modules.radio;
   document.getElementById("ap-mod-eq").checked=!!SITE.modules.earthquake;
   document.getElementById("ap-mod-nodes").checked=!!SITE.modules.nodes;
   document.getElementById("ap-mod-prop").checked=!!SITE.modules.propagation;
@@ -4077,7 +4095,7 @@ async function saveAppearance(ev){
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
   SITE.theme=document.getElementById("ap-theme").value;
-  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,typhoon:document.getElementById("ap-mod-typhoon").checked,globalCyclone:document.getElementById("ap-mod-globalcyclone").checked,xwOb:document.getElementById("ap-mod-xwob").checked,xwFc:document.getElementById("ap-mod-xwfc").checked,xwAir:document.getElementById("ap-mod-xwair").checked,xwLt:document.getElementById("ap-mod-xwlt").checked,translate:document.getElementById("ap-mod-translate").checked,ai:document.getElementById("ap-mod-ai").checked};
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,radio:document.getElementById("ap-mod-radio").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,typhoon:document.getElementById("ap-mod-typhoon").checked,globalCyclone:document.getElementById("ap-mod-globalcyclone").checked,xwOb:document.getElementById("ap-mod-xwob").checked,xwFc:document.getElementById("ap-mod-xwfc").checked,xwAir:document.getElementById("ap-mod-xwair").checked,xwLt:document.getElementById("ap-mod-xwlt").checked,translate:document.getElementById("ap-mod-translate").checked,ai:document.getElementById("ap-mod-ai").checked};
   try{
     const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
     if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));
