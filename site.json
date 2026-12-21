@@ -16,7 +16,6 @@
     "host": true,
     "hitokoto": true,
     "geo": true,
-    "enso": true,
     "translate": false
   },
   "groups": [

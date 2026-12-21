@@ -6,7 +6,6 @@ DIY Dashy 静态导航 · 零依赖后端（仅 Python 标准库）
 """
 import gzip
 import hashlib
-import html
 import json
 import math
 import queue
@@ -55,7 +54,6 @@ _EDGE_CACHE = {
     "/api/thermal": 30,
     "/api/host": 30,
     "/api/hitokoto": 60,
-    "/api/enso": 21600,
 }
 
 # 后台登录会话（内存态，进程重启即失效，需重新登录）
@@ -363,7 +361,7 @@ def _default_site():
         "theme": "pink",
         "modules": {"weather": True, "music": True, "access": True, "earthquake": True,
                      "nodes": True, "propagation": True, "domains": True, "thermal": True,
-                     "host": True, "hitokoto": True, "geo": True, "enso": True, "translate": False},
+                     "host": True, "hitokoto": True, "geo": True, "translate": False},
         "groups": [
             {"id": "g1", "icon": "📡", "title": "无线电 / SDR", "links": [
                 {"id": "l1", "icon": "📡", "name": "just Jakob WebSDR", "url": "https://sdr2.justjakob.de/", "desc": "德国公开短波接收", "hidden": False, "pinned": False},
@@ -412,7 +410,7 @@ def _load_site():
             mods = data.get("modules")
             if isinstance(mods, dict):
                 for k in ("weather", "music", "access", "earthquake", "nodes",
-                      "propagation", "domains", "thermal", "host", "hitokoto", "geo", "enso"):
+                      "propagation", "domains", "thermal", "host", "hitokoto", "geo"):
                     site["modules"][k] = bool(mods.get(k, True))
                 site["modules"]["translate"] = bool(mods.get("translate", False))
             if isinstance(data.get("groups"), list):
@@ -473,7 +471,7 @@ def _clean_site(data):
     mods = data.get("modules")
     if isinstance(mods, dict):
         for k in ("weather", "music", "access", "earthquake", "nodes",
-                      "propagation", "domains", "thermal", "host", "hitokoto", "geo", "enso"):
+                      "propagation", "domains", "thermal", "host", "hitokoto", "geo"):
             out["modules"][k] = bool(mods.get(k, True))
         out["modules"]["translate"] = bool(mods.get("translate", False))
     groups = []
@@ -545,14 +543,6 @@ _eq_hist_events = []
 _eq_hist_ids = set()
 _eq_cache = {"data": None, "ts": 0}
 _eq_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
-
-# ---- ENSO 厄尔尼诺/拉尼娜状态（NOAA CPC 诊断讨论页，免 key）----
-ENSO_HOST = os.environ.get("ENSO_HOST", "https://www.cpc.ncep.noaa.gov")
-ENSO_PATH = os.environ.get("ENSO_PATH", "/products/analysis_monitoring/enso_advisory/ensodisc.shtml")
-ENSO_CACHE_TTL = int(os.environ.get("ENSO_CACHE_TTL", "21600"))  # 6 小时；ENSO 每周更新一次
-_enso_lock = threading.Lock()
-_enso_cache = {"data": None, "ts": 0}
-_enso_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
 
 # ---- 节点状态（本机 TCP 端口探测，无依赖、免 key）----
 # 节点清单放同目录 nodes.json；文件不存在时用内置默认，全部为公网主机端口。
@@ -1007,89 +997,6 @@ def get_eq_history(limit=100):
         total = len(_eq_hist_events)
         evs = _eq_hist_events[:max(1, min(limit, EQ_HISTORY_MAX))]
     return {"ok": True, "total": total, "events": evs}
-
-
-# ENSO 状态分类与中文/英文标签
-_ENSO_LABELS = {
-    "el_nino_advisory": ("厄尔尼诺 · 警报", "El Niño Advisory"),
-    "la_nina_advisory": ("拉尼娜 · 警报", "La Niña Advisory"),
-    "el_nino_watch": ("厄尔尼诺 · 观察", "El Niño Watch"),
-    "la_nina_watch": ("拉尼娜 · 观察", "La Niña Watch"),
-    "neutral": ("ENSO 中性", "ENSO Neutral"),
-    "unknown": ("状态待定", "Unknown"),
-}
-
-
-def _enso_class(raw):
-    """把 NOAA 英文 Alert 状态归到内部类别；ñ 折叠为 n 以便匹配。"""
-    low = (raw or "").lower().replace("ñ", "n")
-    if "la ni" in low and "advisory" in low:
-        return "la_nina_advisory"
-    if "el ni" in low and "advisory" in low:
-        return "el_nino_advisory"
-    if "la ni" in low and "watch" in low:
-        return "la_nina_watch"
-    if "el ni" in low and "watch" in low:
-        return "el_nino_watch"
-    if "neutral" in low:
-        return "neutral"
-    return "unknown"
-
-
-def _enso_fetch():
-    """回源 NOAA CPC ENSO 诊断讨论页，解析 Alert 状态、展望摘要与发布日期。"""
-    req = urllib.request.Request(ENSO_HOST + ENSO_PATH, headers={"User-Agent": "dashy/1.0"})
-    with urllib.request.urlopen(req, timeout=12) as r:
-        raw = r.read().decode("utf-8", errors="ignore")
-    # 去脚本/样式/标签，转纯文本并压缩空白
-    raw = re.sub(r"<script.*?</script>", " ", raw, flags=re.S)
-    raw = re.sub(r"<style.*?</style>", " ", raw, flags=re.S)
-    txt = re.sub(r"<[^>]+>", " ", raw)
-    txt = html.unescape(txt)
-    txt = re.sub(r"\s+", " ", txt).strip()
-
-    m = re.search(r"ENSO Alert System Status:\s*(.*?)(?:Synopsis:|$)", txt)
-    status_raw = m.group(1).strip() if m else ""
-    m = re.search(r"Synopsis:\s*(.*?)(?=During [A-Z]|Oceanic and atmospheric|$)", txt)
-    synopsis = m.group(1).strip() if m else ""
-    m = re.search(r"(\d{1,2}\s+[A-Z][a-z]+\s+\d{4})", txt)
-    issued = m.group(1).strip() if m else ""
-    # Niño-3.4 区海温距平（℃）；页面排版可能换行，取不到则置空
-    m = re.search(r"Ni[ñn]o-3\.4[^+\-0-9]{0,14}([+-]?\d+(?:\.\d+)?)", txt)
-    nino34 = float(m.group(1)) if m else None
-
-    code = _enso_class(status_raw)
-    label, en = _ENSO_LABELS[code]
-    return {
-        "status": {"code": code, "label": label, "en": en, "raw": status_raw},
-        "synopsis": synopsis,
-        "nino34": nino34,
-        "issued": issued,
-        "source_url": ENSO_HOST + ENSO_PATH,
-    }
-
-
-def get_enso():
-    """带缓存与失败兜底：窗口内复用成功结果；回源失败返回上次成功数据。"""
-    now = time.time()
-    with _enso_lock:
-        ent = _enso_cache
-        if ent["data"] and now - ent["ts"] < ENSO_CACHE_TTL:
-            return {"ok": True, "source": "cache", **ent["data"]}
-        _enso_stat["calls"] += 1
-        try:
-            data = _enso_fetch()
-            ent["data"], ent["ts"] = data, now
-            _enso_stat["ok"] += 1
-            _enso_stat["last_err"] = None
-            return {"ok": True, "source": "upstream", **data}
-        except Exception as e:
-            _enso_stat["fail"] += 1
-            _enso_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
-            _enso_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
-            if ent["data"]:
-                return {"ok": True, "source": "fallback", **ent["data"]}
-            return {"ok": False, "error": "ENSO 状态暂不可用", "status": None}
 
 
 def _load_nodes():
@@ -2600,9 +2507,6 @@ class Handler(BaseHTTPRequestHandler):
             with _site_lock:
                 self._send_json(200, {"ok": True, "site": _public_site(_load_site())})
             return
-        if path == "/api/enso":
-            self._send_json(200, get_enso())
-            return
         if path == "/api/ai/config":
             self._send_json(200, {
                 "ok": True,
@@ -3255,7 +3159,6 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
       <label class="chk"><input type="checkbox" id="ap-mod-host"> 整机负载</label>
       <label class="chk"><input type="checkbox" id="ap-mod-hitokoto"> 一言每日一句</label>
       <label class="chk"><input type="checkbox" id="ap-mod-geo"> IP 归属地查询</label>
-      <label class="chk"><input type="checkbox" id="ap-mod-enso"> ENSO 厄尔尼诺状态</label>
       <label class="chk"><input type="checkbox" id="ap-mod-translate"> 站内翻译（中英互译）</label>
     </label>
     <div class="bar"><button class="act" id="save-appearance">保存外观</button></div>
@@ -3346,7 +3249,7 @@ document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{
   document.getElementById("t-"+b.dataset.t).classList.add("on");
 });
 
-let SITE={title:"",subtitle:"",footer:"",announcement:"",theme:"pink",modules:{weather:true,music:true,access:true,enso:true},groups:[]};
+let SITE={title:"",subtitle:"",footer:"",announcement:"",theme:"pink",modules:{weather:true,music:true,access:true},groups:[]};
 let MT={enabled:false,windows:[]};
 // ====== 主题配色库（200+ 浅/深色系，按色相生成）======
 const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
@@ -3524,7 +3427,6 @@ function fillAppearance(){
   document.getElementById("ap-mod-host").checked=SITE.modules.host!==false;
   document.getElementById("ap-mod-hitokoto").checked=SITE.modules.hitokoto!==false;
   document.getElementById("ap-mod-geo").checked=SITE.modules.geo!==false;
-  document.getElementById("ap-mod-enso").checked=SITE.modules.enso!==false;
   document.getElementById("ap-mod-translate").checked=!!SITE.modules.translate;
 }
 async function saveAppearance(ev){
@@ -3534,7 +3436,7 @@ async function saveAppearance(ev){
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
   SITE.theme=document.getElementById("ap-theme").value;
-  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,enso:document.getElementById("ap-mod-enso").checked,translate:document.getElementById("ap-mod-translate").checked};
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,translate:document.getElementById("ap-mod-translate").checked};
   try{
     const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
     if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));

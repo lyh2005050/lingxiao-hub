@@ -261,13 +261,6 @@
   .eq-loc{font-family:var(--font-hand);font-size:14px;font-weight:600;}
   .eq-meta{font-size:12px;color:var(--sub);margin-top:2px;}
   .eq-src{margin-top:8px;color:var(--sub);font-size:11px;}
-  .enso-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
-  .enso-badge{font-family:var(--font-hand);font-weight:600;font-size:13px;padding:4px 11px;border-radius:999px;background:var(--acc-dim);color:var(--acc);}
-  .enso-badge.enso-neutral,.enso-badge.enso-unknown{background:var(--panel2);color:var(--sub);}
-  .enso-nino{font-size:13px;font-weight:600;}
-  .enso-syn{margin-top:9px;font-size:13px;color:var(--txt);line-height:1.6;}
-  .enso-meta{margin-top:7px;font-size:11.5px;color:var(--sub);}
-  .enso-meta a{color:var(--acc);}
   .eq-hist-btn{margin-top:10px;width:100%;background:var(--acc-dim);color:var(--acc);
     border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px;cursor:pointer;}
   .eq-hist-btn:hover{border-color:var(--acc);}
@@ -463,19 +456,6 @@
     </div>
   </section>
 
-  <section id="enso" class="eq open">
-    <div class="eq-head" onclick="this.parentNode.classList.toggle('open')">
-      <span class="eq-icon">🌊</span>
-      <span class="eq-title enso-title">ENSO · 厄尔尼诺 / 拉尼娜状态</span>
-      <span class="eq-count" id="enso-count"></span>
-      <span class="arrow">▾</span>
-    </div>
-    <div class="eq-body">
-      <div class="enso-body" id="enso-body"><div class="m-empty">加载中…</div></div>
-      <div class="eq-src enso-src">数据来自 NOAA 气候预测中心（CPC）ENSO 诊断讨论，后端 6 小时缓存；海温指数与状态以官方月度讨论为准。</div>
-    </div>
-  </section>
-
   <section id="eq" class="eq open">
     <div class="eq-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="eq-icon">🌐</span>
@@ -620,7 +600,7 @@ const FALLBACK_SECTIONS = [
 // ====== 配置结束 ======
 
 let SECTIONS = JSON.parse(JSON.stringify(FALLBACK_SECTIONS));
-let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,enso:true},groups:[]};
+let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true},groups:[]};
 
 // ====== 主题配色库（200+ 浅/深色系，按色相生成；粉色细分多款）======
 const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
@@ -765,7 +745,6 @@ function applySite(conf){
   const th = document.getElementById("thermal"); if(th) th.style.display = mods.thermal === false ? "none" : "";
   const hst = document.getElementById("host"); if(hst) hst.style.display = mods.host === false ? "none" : "";
   const hk = document.getElementById("hitokoto"); if(hk) hk.style.display = mods.hitokoto === false ? "none" : "";
-  const es = document.getElementById("enso"); if(es) es.style.display = mods.enso === false ? "none" : "";
   const geo = document.getElementById("geo"); if(geo) geo.style.display = mods.geo === false ? "none" : "";
   const tb = document.getElementById("translate-btn");
   if(tb) tb.style.display = mods.translate === true ? "block" : "none";
@@ -799,8 +778,8 @@ async function loadSite(){
 const TR_ENDPOINT = "https://edge.microsoft.com/translate/translatetext";
 const TR_STATE = { dir: "zh", busy: false, orig: new Map(), cache: { "en": {}, "zh-Hans": {} } };
 const TR_SELECTORS = [".logo", "#announce", ".g-title", ".c-name", ".c-desc",
-  ".nd-title", ".sp-title", ".dm-title", ".eq-title", ".enso-title", ".m-title", ".a-title", ".about-body p",
-  ".nd-src", ".sp-src", ".dm-src", ".eq-src", ".enso-src", ".m-src", ".sp-sub"];
+  ".nd-title", ".sp-title", ".dm-title", ".eq-title", ".m-title", ".a-title", ".about-body p",
+  ".nd-src", ".sp-src", ".dm-src", ".eq-src", ".m-src", ".sp-sub"];
 const TR_SKIP = ".admin-link,.src-link,.wx-link";
 
 function trCollect(){
@@ -1226,36 +1205,6 @@ async function loadHitokoto(){
 }
 loadHitokoto();
 setInterval(loadHitokoto, 60*1000);
-
-// ====== ENSO 厄尔尼诺/拉尼娜状态 ======
-function renderEnso(d){
-  const box=document.getElementById("enso-body");
-  const cnt=document.getElementById("enso-count");
-  if(!box) return;
-  if(!d || !d.ok){
-    box.innerHTML='<div class="m-empty">ENSO 状态暂不可用</div>';
-    if(cnt) cnt.textContent="";
-    return;
-  }
-  const st=d.status||{};
-  const badge=st.label||st.en||"—";
-  const n34=(typeof d.nino34==="number")?((d.nino34>0?"+":"")+d.nino34+"℃"):"—";
-  box.innerHTML=
-    '<div class="enso-row"><span class="enso-badge enso-'+esc(st.code||"unknown")+'">'+esc(badge)+'</span>'+
-    '<span class="enso-nino">Niño3.4 距平 '+esc(n34)+'</span></div>'+
-    (d.synopsis?'<div class="enso-syn">'+esc(d.synopsis)+'</div>':"")+
-    (d.issued?'<div class="enso-meta">发布：'+esc(d.issued)+' · <a href="'+esc(d.source_url||"")+'" target="_blank" rel="noopener noreferrer">NOAA CPC</a></div>':"");
-  if(cnt) cnt.textContent=st.en||"";
-}
-async function loadEnso(){
-  try{
-    const r=await fetch("/api/enso");
-    if(!r.ok) throw new Error("http "+r.status);
-    renderEnso(await r.json());
-  }catch(e){ renderEnso({ok:false}); }
-}
-loadEnso();
-setInterval(loadEnso, 6*3600*1000);
 
 // AI 接口预留：上游配置好后，由对应卡片/交互调用；当前未绑定 UI
 async function callAI(payload){
