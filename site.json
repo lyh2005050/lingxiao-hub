@@ -18,6 +18,10 @@
     "geo": true,
     "typhoon": true,
     "globalCyclone": true,
+    "xwOb": true,
+    "xwFc": true,
+    "xwAir": true,
+    "xwLt": true,
     "translate": false
   },
   "groups": [

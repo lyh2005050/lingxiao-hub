@@ -546,6 +546,55 @@
     </div>
   </section>
 
+  <section id="xw-ob" class="music open">
+    <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="m-icon">🌡️</span>
+      <span class="m-title xo-title">Xweather 观测 · Xweather Observation</span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="m-body">
+      <div class="m-list" id="xo-list"><div class="m-empty">加载中…</div></div>
+      <div class="m-src xo-src">实况观测来自 Xweather 气象站报文，后端 10 分钟缓存。</div>
+    </div>
+  </section>
+
+  <section id="xw-fc" class="music open">
+    <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="m-icon">📅</span>
+      <span class="m-title xf-title">Xweather 预报 · Xweather Forecast</span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="m-body">
+      <div class="m-list" id="xf-list"><div class="m-empty">加载中…</div></div>
+      <div class="m-src xf-src">未来 7 天逐日预报来自 Xweather，后端 30 分钟缓存。</div>
+    </div>
+  </section>
+
+  <section id="xw-air" class="music open">
+    <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="m-icon">🍃</span>
+      <span class="m-title xa-title">Xweather 空气 · Xweather Air Quality</span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="m-body">
+      <div class="m-list" id="xa-list"><div class="m-empty">加载中…</div></div>
+      <div class="m-src xa-src">AQI 与污染物来自 Xweather，后端 1 小时缓存。</div>
+    </div>
+  </section>
+
+  <section id="xw-lt" class="music open">
+    <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="m-icon">⚡</span>
+      <span class="m-title xl-title">全球雷电 · Global Lightning</span>
+      <span class="m-count" id="xl-count"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="m-body">
+      <div class="m-list" id="xl-list"><div class="m-empty">加载中…</div></div>
+      <div class="m-src xl-src">过去 5 分钟全球雷击汇总（云地闪/云闪/幅值），上游 Xweather，后端 5 分钟缓存。</div>
+    </div>
+  </section>
+
   <section id="about" class="access">
     <div class="a-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="a-icon">ℹ️</span>
@@ -633,7 +682,7 @@ const FALLBACK_SECTIONS = [
 // ====== 配置结束 ======
 
 let SECTIONS = JSON.parse(JSON.stringify(FALLBACK_SECTIONS));
-let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,typhoon:true,globalCyclone:true},groups:[]};
+let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,typhoon:true,globalCyclone:true,xwOb:true,xwFc:true,xwAir:true,xwLt:true},groups:[]};
 
 // ====== 主题配色库（200+ 浅/深色系，按色相生成；粉色细分多款）======
 const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
@@ -781,6 +830,10 @@ function applySite(conf){
   const geo = document.getElementById("geo"); if(geo) geo.style.display = mods.geo === false ? "none" : "";
   const ty = document.getElementById("typhoon"); if(ty) ty.style.display = mods.typhoon === false ? "none" : "";
   const gc = document.getElementById("global-cyclone"); if(gc) gc.style.display = mods.globalCyclone === false ? "none" : "";
+  const xo = document.getElementById("xw-ob"); if(xo) xo.style.display = mods.xwOb === false ? "none" : "";
+  const xf = document.getElementById("xw-fc"); if(xf) xf.style.display = mods.xwFc === false ? "none" : "";
+  const xa = document.getElementById("xw-air"); if(xa) xa.style.display = mods.xwAir === false ? "none" : "";
+  const xl = document.getElementById("xw-lt"); if(xl) xl.style.display = mods.xwLt === false ? "none" : "";
   const tb = document.getElementById("translate-btn");
   if(tb) tb.style.display = mods.translate === true ? "block" : "none";
   if(mods.translate !== true) restoreTranslation();
@@ -813,8 +866,8 @@ async function loadSite(){
 const TR_ENDPOINT = "https://edge.microsoft.com/translate/translatetext";
 const TR_STATE = { dir: "zh", busy: false, orig: new Map(), cache: { "en": {}, "zh-Hans": {} } };
 const TR_SELECTORS = [".logo", "#announce", ".g-title", ".c-name", ".c-desc",
-  ".nd-title", ".sp-title", ".dm-title", ".eq-title", ".m-title", ".a-title", ".ty-title", ".gc-title", ".about-body p",
-  ".nd-src", ".sp-src", ".dm-src", ".eq-src", ".m-src", ".ty-src", ".gc-src", ".sp-sub"];
+  ".nd-title", ".sp-title", ".dm-title", ".eq-title", ".m-title", ".a-title", ".ty-title", ".gc-title", ".xo-title", ".xf-title", ".xa-title", ".xl-title", ".about-body p",
+  ".nd-src", ".sp-src", ".dm-src", ".eq-src", ".m-src", ".ty-src", ".gc-src", ".xo-src", ".xf-src", ".xa-src", ".xl-src", ".sp-sub"];
 const TR_SKIP = ".admin-link,.src-link,.wx-link";
 
 function trCollect(){
@@ -1321,6 +1374,74 @@ async function loadGlobalCyclone(){
 }
 loadGlobalCyclone();
 setInterval(loadGlobalCyclone, 30*60*1000);
+
+// ====== Xweather 观测 / 预报 / 空气 / 雷电 ======
+function _xwEmpty(box, msg){ box.innerHTML='<div class="m-empty">'+msg+'</div>'; }
+
+function renderXwOb(d){
+  const box=document.getElementById("xo-list"); if(!box) return;
+  if(!d||!d.ok){ _xwEmpty(box,(d&&d.source==="reserved")?"上游未配置，预留中<br>Source not configured yet.":"观测暂不可用 / Unavailable"); return; }
+  const icon=emojiOf(d.icon||"", d.weather||"");
+  const loc=[d.place,d.country].filter(Boolean).join(" · ");
+  const meta=[
+    d.temp!=null?("温度 "+Math.round(Number(d.temp))+"°C"):null,
+    d.feelsLike!=null?("体感 "+Math.round(Number(d.feelsLike))+"°C"):null,
+    d.humidity!=null?("湿度 "+d.humidity+"%"):null,
+    d.pressure!=null?("气压 "+d.pressure+" hPa"):null,
+    (d.windDir||"")+(d.windSpeed!=null?(" "+d.windSpeed+" km/h"):""),
+    d.vis!=null?("能见度 "+d.vis+" km"):null,
+    d.uvi!=null?("紫外线 "+d.uvi):null,
+  ].filter(Boolean).join(" · ");
+  box.innerHTML='<div class="ty-item"><div class="ty-row"><span class="ty-name">'+icon+" "+esc(d.weather||"—")+"</span>"+(loc?'<span class="ty-type">'+esc(loc)+"</span>":"")+'</div><div class="ty-meta">'+esc(meta)+"</div></div>";
+}
+
+function renderXwFc(d){
+  const box=document.getElementById("xf-list"); if(!box) return;
+  if(!d||!d.ok){ _xwEmpty(box,(d&&d.source==="reserved")?"上游未配置，预留中<br>Source not configured yet.":"预报暂不可用 / Unavailable"); return; }
+  const days=d.days||[];
+  if(!days.length){ _xwEmpty(box,"当前无预报数据 / No forecast data."); return; }
+  box.innerHTML=days.map(function(p){
+    const icon=emojiOf(p.icon||"", p.weather||"");
+    const t=(p.maxTemp!=null?Math.round(Number(p.maxTemp)):"?")+"° / "+(p.minTemp!=null?Math.round(Number(p.minTemp)):"?")+"°";
+    const meta=[p.weather,t,p.pop!=null?("降水 "+p.pop+"%"):null,(p.windDir||"")+(p.windSpeed!=null?(" "+p.windSpeed+" km/h"):"")].filter(Boolean).join(" · ");
+    const date=(p.date||"").slice(5,10);
+    return '<div class="ty-item"><div class="ty-row"><span class="ty-name">'+icon+" "+esc(date)+"</span><span class=\"ty-type\">"+esc(t)+"</span></div><div class=\"ty-meta\">"+esc(meta)+"</div></div>";
+  }).join("");
+}
+
+function renderXwAir(d){
+  const box=document.getElementById("xa-list"); if(!box) return;
+  if(!d||!d.ok){ _xwEmpty(box,(d&&d.source==="reserved")?"上游未配置，预留中<br>Source not configured yet.":"空气暂不可用 / Unavailable"); return; }
+  const aqi=d.aqi!=null?d.aqi:"—";
+  const cat=d.category?esc(d.category):"";
+  const pols=(d.pollutants||[]).map(function(x){ return (x.name||x.type||"")+" "+(x.value!=null?x.value+"µg/m³":""); }).filter(Boolean).join(" · ");
+  const meta=[d.dominant?("首要 "+esc(d.dominant)):null,pols||null].filter(Boolean).join(" · ");
+  box.innerHTML='<div class="ty-item"><div class="ty-row"><span class="ty-name">AQI '+esc(aqi)+"</span>"+(cat?'<span class="ty-type">'+cat+"</span>":"")+'</div><div class="ty-meta">'+esc(meta||"污染物数据暂缺")+"</div></div>";
+}
+
+function renderXwLt(d){
+  const box=document.getElementById("xl-list"); const cnt=document.getElementById("xl-count"); if(!box) return;
+  if(!d||!d.ok){ _xwEmpty(box,(d&&d.source==="reserved")?"上游未配置，预留中<br>Source not configured yet.":"雷电暂不可用 / Unavailable"); if(cnt) cnt.textContent=""; return; }
+  if(cnt) cnt.textContent="近5分钟 "+(d.count??0);
+  const meta=[
+    "云地闪 "+(d.cg??"—"),"云闪 "+(d.ic??"—"),
+    "正地闪 "+(d.positive??"—"),"负地闪 "+(d.negative??"—"),
+    d.ampAvg!=null?("平均幅值 "+(d.ampAvg/1000).toFixed(1)+" kA"):null,
+    d.ampMax!=null?("最大 "+(d.ampMax/1000).toFixed(1)+" kA"):null,
+  ].filter(Boolean).join(" · ");
+  box.innerHTML='<div class="ty-item"><div class="ty-row"><span class="ty-name">⚡ 全球雷击汇总</span><span class="ty-type">'+esc((d.fromTime||"")+" ~ "+(d.toTime||""))+"</span></div><div class=\"ty-meta\">"+esc(meta)+"</div></div>";
+}
+
+async function loadXwOb(){ try{ const r=await fetch("/api/xw/obs"+weatherQuery()); if(!r.ok) throw 0; renderXwOb(await r.json()); }catch(e){ renderXwOb({ok:false}); } }
+async function loadXwFc(){ try{ const r=await fetch("/api/xw/fc"+weatherQuery()); if(!r.ok) throw 0; renderXwFc(await r.json()); }catch(e){ renderXwFc({ok:false}); } }
+async function loadXwAir(){ try{ const r=await fetch("/api/xw/air"+weatherQuery()); if(!r.ok) throw 0; renderXwAir(await r.json()); }catch(e){ renderXwAir({ok:false}); } }
+async function loadXwLt(){ try{ const r=await fetch("/api/xw/lightning"); if(!r.ok) throw 0; renderXwLt(await r.json()); }catch(e){ renderXwLt({ok:false}); } }
+
+loadXwOb(); loadXwFc(); loadXwAir(); loadXwLt();
+setInterval(loadXwOb, 10*60*1000);
+setInterval(loadXwFc, 30*60*1000);
+setInterval(loadXwAir, 60*60*1000);
+setInterval(loadXwLt, 5*60*1000);
 
 // AI 接口预留：上游配置好后，由对应卡片/交互调用；当前未绑定 UI
 async function callAI(payload){

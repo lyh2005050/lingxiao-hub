@@ -56,6 +56,10 @@ _EDGE_CACHE = {
     "/api/hitokoto": 60,
     "/api/typhoon": 300,
     "/api/global-cyclone": 300,
+    "/api/xw/obs": 120,
+    "/api/xw/fc": 300,
+    "/api/xw/air": 600,
+    "/api/xw/lightning": 120,
 }
 
 # 后台登录会话（内存态，进程重启即失效，需重新登录）
@@ -364,7 +368,8 @@ def _default_site():
         "modules": {"weather": True, "music": True, "access": True, "earthquake": True,
                      "nodes": True, "propagation": True, "domains": True, "thermal": True,
                      "host": True, "hitokoto": True, "geo": True, "typhoon": True,
-                     "globalCyclone": True, "translate": False},
+                     "globalCyclone": True, "xwOb": True, "xwFc": True, "xwAir": True,
+                     "xwLt": True, "translate": False},
         "groups": [
             {"id": "g1", "icon": "📡", "title": "无线电 / SDR", "links": [
                 {"id": "l1", "icon": "📡", "name": "just Jakob WebSDR", "url": "https://sdr2.justjakob.de/", "desc": "德国公开短波接收", "hidden": False, "pinned": False},
@@ -413,7 +418,8 @@ def _load_site():
             mods = data.get("modules")
             if isinstance(mods, dict):
                 for k in ("weather", "music", "access", "earthquake", "nodes",
-                      "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon", "globalCyclone"):
+                      "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon",
+                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt"):
                     site["modules"][k] = bool(mods.get(k, True))
                 site["modules"]["translate"] = bool(mods.get("translate", False))
             if isinstance(data.get("groups"), list):
@@ -474,7 +480,8 @@ def _clean_site(data):
     mods = data.get("modules")
     if isinstance(mods, dict):
         for k in ("weather", "music", "access", "earthquake", "nodes",
-                      "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon", "globalCyclone"):
+                      "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon",
+                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt"):
             out["modules"][k] = bool(mods.get(k, True))
         out["modules"]["translate"] = bool(mods.get("translate", False))
     groups = []
@@ -536,6 +543,17 @@ GT_CACHE_TTL = int(os.environ.get("GT_CACHE_TTL", "21600"))  # 上游约 6 小�
 _gt_lock = threading.Lock()
 _gt_cache = {}  # "default" -> {"data":..., "ts":...}
 _gt_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
+
+# ---- Xweather 常规气象：观测/预报/空气/雷电（复用 XW_ID/XW_SECRET）----
+# 计费 multiplier：观测/预报 1x，空气 5x，雷电 10x；缓存适当拉长以控免费额度
+XW_OBS_TTL = int(os.environ.get("XW_OBS_TTL", "600"))
+XW_FC_TTL = int(os.environ.get("XW_FC_TTL", "1800"))
+XW_AIR_TTL = int(os.environ.get("XW_AIR_TTL", "3600"))
+XW_LT_TTL = int(os.environ.get("XW_LT_TTL", "300"))
+_xw_lock = threading.Lock()
+_xw_cache = {"obs": {}, "fc": {}, "air": {}, "lt": {}}  # 坐标 -> {"data":..., "ts":...}
+_xw_stat = {k: {"calls": 0, "ok": 0, "fail": 0, "last_err": None,
+                "last_err_time": None} for k in ("obs", "fc", "air", "lt")}
 
 # ---- AI 对话预留（未配置上游时接口返回占位，不向外发出请求）----
 # 端点/密钥只留在后端，不下发前端；key 不在任何响应里回显。
@@ -1051,6 +1069,170 @@ def get_global_cyclone():
                 return out
             return {"ok": False, "storms": [], "count": 0,
                     "source": "fallback", "error": "global_cyclone"}
+
+
+# ===== Xweather 常规气象：观测 / 预报 / 空气 / 雷电 =====
+def _xw_request(path, query):
+    q = dict(query)
+    q["client_id"] = XW_ID
+    q["client_secret"] = XW_SECRET
+    return _gt_xw_get(path, q)
+
+
+def _xw_p(loc):
+    """和风坐标 'lon,lat' 转 Xweather 'lat,lon'。"""
+    parts = str(loc).split(",")
+    if len(parts) >= 2:
+        return "%s,%s" % (parts[1].strip(), parts[0].strip())
+    return loc
+
+
+def _xw_norm_ob(r):
+    ob = r.get("ob") or {}
+    place = r.get("place") or {}
+    return {
+        "place": place.get("name") or place.get("city") or "",
+        "country": place.get("country") or "",
+        "obsTime": r.get("obDateTime") or ob.get("dateTimeISO"),
+        "temp": ob.get("tempC"),
+        "feelsLike": ob.get("feelslikeC"),
+        "dewpoint": ob.get("dewpointC"),
+        "humidity": ob.get("humidity"),
+        "pressure": ob.get("pressureMB"),
+        "weather": ob.get("weatherPrimary") or ob.get("weather"),
+        "weatherShort": ob.get("weatherShort"),
+        "icon": ob.get("icon"),
+        "windDir": ob.get("windDir"),
+        "windSpeed": ob.get("windSpeedKPH") or ob.get("windKPH"),
+        "windGust": ob.get("windGustKPH"),
+        "vis": ob.get("visibilityKM"),
+        "uvi": ob.get("uvi"),
+        "precip": ob.get("precipMM"),
+        "isDay": ob.get("isDay"),
+        "sunrise": ob.get("sunriseISO"),
+        "sunset": ob.get("sunsetISO"),
+    }
+
+
+def _xw_norm_fc(resp):
+    arr = resp if isinstance(resp, list) else [resp]
+    r = arr[0] if arr and isinstance(arr[0], dict) else {}
+    place = r.get("place") or {}
+    days = []
+    for p in (r.get("periods") or []):
+        if not isinstance(p, dict):
+            continue
+        days.append({
+            "date": p.get("dateTimeISO") or p.get("validTime"),
+            "maxTemp": p.get("maxTempC"),
+            "minTemp": p.get("minTempC"),
+            "avgTemp": p.get("avgTempC"),
+            "humidity": p.get("humidity"),
+            "pop": p.get("pop"),
+            "precip": p.get("precipMM"),
+            "weather": p.get("weatherPrimary") or p.get("weather"),
+            "icon": p.get("icon"),
+            "windDir": p.get("windDir"),
+            "windSpeed": p.get("windSpeedKPH"),
+            "uvi": p.get("uvi"),
+        })
+    return {"place": place.get("name") or "", "country": place.get("country") or "", "days": days}
+
+
+def _xw_norm_air(resp):
+    arr = resp if isinstance(resp, list) else [resp]
+    r = arr[0] if arr and isinstance(arr[0], dict) else {}
+    place = r.get("place") or {}
+    periods = r.get("periods") or []
+    p = periods[0] if periods and isinstance(periods[0], dict) else {}
+    pols = [{"type": x.get("type"), "name": x.get("name"), "value": x.get("valueUGM3"),
+             "aqi": x.get("aqi"), "category": x.get("category")}
+            for x in (p.get("pollutants") or []) if isinstance(x, dict)]
+    return {
+        "place": place.get("name") or "",
+        "obsTime": p.get("dateTimeISO"),
+        "aqi": p.get("aqi"),
+        "category": p.get("category"),
+        "color": p.get("color"),
+        "dominant": p.get("dominant"),
+        "pollutants": pols,
+    }
+
+
+def _xw_norm_lt(resp):
+    s = (resp or {}).get("summary") or {}
+    rng = s.get("range") or {}
+    pulse = s.get("pulse") or {}
+    amp = (s.get("peakAmp") or {}).get("all") or {}
+    return {
+        "fromTime": rng.get("fromDateTimeISO"),
+        "toTime": rng.get("toDateTimeISO"),
+        "count": pulse.get("count") or rng.get("count"),
+        "cg": pulse.get("cg"),
+        "ic": pulse.get("ic"),
+        "negative": pulse.get("negative"),
+        "positive": pulse.get("positive"),
+        "ampMin": amp.get("min"),
+        "ampMax": amp.get("max"),
+        "ampAvg": amp.get("avg"),
+    }
+
+
+def _xw_get(kind, path, query, ttl, norm, loc_key="default"):
+    """Xweather 通用带缓存接口：未配置凭据返回预留空态；失败兜底上次成功。"""
+    now = time.time()
+    if not XW_ID or not XW_SECRET:
+        return {"ok": False, "source": "reserved", "error": "not_configured"}
+    with _xw_lock:
+        ent = _xw_cache[kind].get(loc_key)
+        if ent and now - ent["ts"] < ttl:
+            out = dict(ent["data"])
+            out["source"] = "cache"
+            return out
+        try:
+            d = _xw_request(path, query)
+            if not d.get("success"):
+                raise RuntimeError((d.get("error") or {}).get("description") or "xw error")
+            data = norm(d.get("response"))
+            data["ok"] = True
+            _xw_cache[kind][loc_key] = {"data": data, "ts": now}
+            st = _xw_stat[kind]
+            st["calls"] += 1
+            st["ok"] += 1
+            st["last_err"] = None
+            out = dict(data)
+            out["source"] = "live"
+            return out
+        except Exception as e:
+            st = _xw_stat[kind]
+            st["calls"] += 1
+            st["fail"] += 1
+            st["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+            st["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
+            if ent:
+                out = dict(ent["data"])
+                out["source"] = "stale"
+                return out
+            return {"ok": False, "source": "fallback", "error": kind}
+
+
+def get_xw_obs(loc=None):
+    loc = loc or QW_LOC
+    return _xw_get("obs", "/observations", {"p": _xw_p(loc)}, XW_OBS_TTL, _xw_norm_ob, loc)
+
+
+def get_xw_fc(loc=None):
+    loc = loc or QW_LOC
+    return _xw_get("fc", "/forecasts", {"p": _xw_p(loc)}, XW_FC_TTL, _xw_norm_fc, loc)
+
+
+def get_xw_air(loc=None):
+    loc = loc or QW_LOC
+    return _xw_get("air", "/airquality", {"p": _xw_p(loc)}, XW_AIR_TTL, _xw_norm_air, loc)
+
+
+def get_xw_lightning():
+    return _xw_get("lt", "/lightning/summary", {}, XW_LT_TTL, _xw_norm_lt)
 
 
 def _haversine_km(lon1, lat1, lon2, lat2):
@@ -2826,6 +3008,36 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 self._send_json(502, {"ok": False, "error": "upstream"})
             return
+        if path == "/api/xw/obs":
+            q = urllib.parse.parse_qs(urlparse(self.path).query)
+            loc = _valid_loc(q.get("lon", [""])[0], q.get("lat", [""])[0])
+            try:
+                self._send_json(200, get_xw_obs(loc))
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "upstream"})
+            return
+        if path == "/api/xw/fc":
+            q = urllib.parse.parse_qs(urlparse(self.path).query)
+            loc = _valid_loc(q.get("lon", [""])[0], q.get("lat", [""])[0])
+            try:
+                self._send_json(200, get_xw_fc(loc))
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "upstream"})
+            return
+        if path == "/api/xw/air":
+            q = urllib.parse.parse_qs(urlparse(self.path).query)
+            loc = _valid_loc(q.get("lon", [""])[0], q.get("lat", [""])[0])
+            try:
+                self._send_json(200, get_xw_air(loc))
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "upstream"})
+            return
+        if path == "/api/xw/lightning":
+            try:
+                self._send_json(200, get_xw_lightning())
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "upstream"})
+            return
         if path == "/api/eq":
             try:
                 self._send_json(200, get_earthquakes())
@@ -3366,6 +3578,10 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
       <label class="chk"><input type="checkbox" id="ap-mod-geo"> IP 归属地查询</label>
       <label class="chk"><input type="checkbox" id="ap-mod-typhoon"> 台风活动</label>
       <label class="chk"><input type="checkbox" id="ap-mod-globalcyclone"> 全球台风</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-xwob"> Xweather 观测</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-xwfc"> Xweather 预报</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-xwair"> Xweather 空气</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-xwlt"> 全球雷电</label>
       <label class="chk"><input type="checkbox" id="ap-mod-translate"> 站内翻译（中英互译）</label>
     </label>
     <div class="bar"><button class="act" id="save-appearance">保存外观</button></div>
@@ -3636,6 +3852,10 @@ function fillAppearance(){
   document.getElementById("ap-mod-geo").checked=SITE.modules.geo!==false;
   document.getElementById("ap-mod-typhoon").checked=SITE.modules.typhoon!==false;
   document.getElementById("ap-mod-globalcyclone").checked=SITE.modules.globalCyclone!==false;
+  document.getElementById("ap-mod-xwob").checked=SITE.modules.xwOb!==false;
+  document.getElementById("ap-mod-xwfc").checked=SITE.modules.xwFc!==false;
+  document.getElementById("ap-mod-xwair").checked=SITE.modules.xwAir!==false;
+  document.getElementById("ap-mod-xwlt").checked=SITE.modules.xwLt!==false;
   document.getElementById("ap-mod-translate").checked=!!SITE.modules.translate;
 }
 async function saveAppearance(ev){
@@ -3645,7 +3865,7 @@ async function saveAppearance(ev){
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
   SITE.theme=document.getElementById("ap-theme").value;
-  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,typhoon:document.getElementById("ap-mod-typhoon").checked,globalCyclone:document.getElementById("ap-mod-globalcyclone").checked,translate:document.getElementById("ap-mod-translate").checked};
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,typhoon:document.getElementById("ap-mod-typhoon").checked,globalCyclone:document.getElementById("ap-mod-globalcyclone").checked,xwOb:document.getElementById("ap-mod-xwob").checked,xwFc:document.getElementById("ap-mod-xwfc").checked,xwAir:document.getElementById("ap-mod-xwair").checked,xwLt:document.getElementById("ap-mod-xwlt").checked,translate:document.getElementById("ap-mod-translate").checked};
   try{
     const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
     if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));
