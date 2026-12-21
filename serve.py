@@ -369,7 +369,7 @@ def _default_site():
                      "nodes": True, "propagation": True, "domains": True, "thermal": True,
                      "host": True, "hitokoto": True, "geo": True, "typhoon": True,
                      "globalCyclone": True, "xwOb": True, "xwFc": True, "xwAir": True,
-                     "xwLt": True, "translate": False},
+                     "xwLt": True, "translate": False, "ai": False},
         "groups": [
             {"id": "g1", "icon": "📡", "title": "无线电 / SDR", "links": [
                 {"id": "l1", "icon": "📡", "name": "just Jakob WebSDR", "url": "https://sdr2.justjakob.de/", "desc": "德国公开短波接收", "hidden": False, "pinned": False},
@@ -419,8 +419,8 @@ def _load_site():
             if isinstance(mods, dict):
                 for k in ("weather", "music", "access", "earthquake", "nodes",
                       "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon",
-                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt"):
-                    site["modules"][k] = bool(mods.get(k, True))
+                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt", "ai"):
+                    site["modules"][k] = bool(mods.get(k, k != "ai"))
                 site["modules"]["translate"] = bool(mods.get("translate", False))
             if isinstance(data.get("groups"), list):
                 site["groups"] = data["groups"]
@@ -481,8 +481,8 @@ def _clean_site(data):
     if isinstance(mods, dict):
         for k in ("weather", "music", "access", "earthquake", "nodes",
                       "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon",
-                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt"):
-            out["modules"][k] = bool(mods.get(k, True))
+                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt", "ai"):
+            out["modules"][k] = bool(mods.get(k, k != "ai"))
         out["modules"]["translate"] = bool(mods.get("translate", False))
     groups = []
     for g in data.get("groups", []) or []:
@@ -2929,10 +2929,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "site": _public_site(_load_site())})
             return
         if path == "/api/ai/config":
+            _site = _load_site()
+            ai_open = bool(_site.get("modules", {}).get("ai", False))
             self._send_json(200, {
                 "ok": True,
                 "enabled": bool(AI_ENABLED and AI_BASE_URL and AI_API_KEY),
                 "model": AI_MODEL,
+                "public": ai_open,
             })
             return
         if path == "/api/admin/site":
@@ -3279,6 +3282,12 @@ class Handler(BaseHTTPRequestHandler):
         if data is None:
             self._send_json(400, {"ok": False, "error": "bad json"})
             return
+        # 后台会话直接放行；未登录则要求前台 AI 模块开关已开启
+        if not self._session_valid():
+            _site = _load_site()
+            if not bool(_site.get("modules", {}).get("ai", False)):
+                self._send_json(403, {"ok": False, "error": "ai_closed"})
+                return
         res = _ai_upstream_chat(data)
         if res.get("ok"):
             code = 200
@@ -3593,6 +3602,7 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
   <button data-t="links" class="on">🔗 链接</button>
   <button data-t="appearance">🎨 外观</button>
   <button data-t="stats">📊 统计</button>
+  <button data-t="ai">🤖 AI 助手</button>
   <button data-t="ops">🔧 运维</button>
   <button data-t="maintain">🛠️ 维护</button>
 </nav>
@@ -3631,6 +3641,7 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
       <label class="chk"><input type="checkbox" id="ap-mod-xwair"> Xweather 空气</label>
       <label class="chk"><input type="checkbox" id="ap-mod-xwlt"> 全球雷电</label>
       <label class="chk"><input type="checkbox" id="ap-mod-translate"> 站内翻译（中英互译）</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-ai"> 前台 AI 助手卡片</label>
     </label>
     <div class="bar"><button class="act" id="save-appearance">保存外观</button></div>
   </div>
@@ -3638,6 +3649,19 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
 
 <section id="t-stats" class="tab">
   <div class="card" id="stats-box"><div class="empty">加载中…</div></div>
+</section>
+
+<section id="t-ai" class="tab">
+  <div class="card">
+    <div class="note" id="ai-status">连接中…</div>
+    <div id="ai-log" style="display:flex;flex-direction:column;gap:10px;margin:12px 0;max-height:320px;overflow-y:auto">
+      <div class="empty">在这里直接向 AI 助手提问；登录后台会话免鉴权。前台主页是否展示 AI 卡片，由「外观 → 前台 AI 助手卡片」开关控制。</div>
+    </div>
+    <div class="bar">
+      <input id="ai-input" style="flex:1" placeholder="输入问题，回车发送" autocomplete="off">
+      <button class="act" id="ai-send">发送</button>
+    </div>
+  </div>
 </section>
 
 <section id="t-ops" class="tab">
@@ -3905,6 +3929,7 @@ function fillAppearance(){
   document.getElementById("ap-mod-xwair").checked=SITE.modules.xwAir!==false;
   document.getElementById("ap-mod-xwlt").checked=SITE.modules.xwLt!==false;
   document.getElementById("ap-mod-translate").checked=!!SITE.modules.translate;
+  document.getElementById("ap-mod-ai").checked=!!SITE.modules.ai;
 }
 async function saveAppearance(ev){
   const restore=busy(ev&&ev.currentTarget);
@@ -3913,7 +3938,7 @@ async function saveAppearance(ev){
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
   SITE.theme=document.getElementById("ap-theme").value;
-  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,typhoon:document.getElementById("ap-mod-typhoon").checked,globalCyclone:document.getElementById("ap-mod-globalcyclone").checked,xwOb:document.getElementById("ap-mod-xwob").checked,xwFc:document.getElementById("ap-mod-xwfc").checked,xwAir:document.getElementById("ap-mod-xwair").checked,xwLt:document.getElementById("ap-mod-xwlt").checked,translate:document.getElementById("ap-mod-translate").checked};
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,typhoon:document.getElementById("ap-mod-typhoon").checked,globalCyclone:document.getElementById("ap-mod-globalcyclone").checked,xwOb:document.getElementById("ap-mod-xwob").checked,xwFc:document.getElementById("ap-mod-xwfc").checked,xwAir:document.getElementById("ap-mod-xwair").checked,xwLt:document.getElementById("ap-mod-xwlt").checked,translate:document.getElementById("ap-mod-translate").checked,ai:document.getElementById("ap-mod-ai").checked};
   try{
     const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
     if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));
@@ -3921,6 +3946,50 @@ async function saveAppearance(ev){
   restore();
 }
 document.getElementById("save-appearance").onclick=saveAppearance;
+
+// ===== AI 助手 =====
+const AI_LOG=document.getElementById("ai-log");
+function aiBubble(role,text){
+  const d=document.createElement("div");
+  d.style.alignSelf=role==="user"?"flex-end":"flex-start";
+  d.style.maxWidth="80%";
+  d.style.padding="8px 12px";
+  d.style.borderRadius="12px";
+  d.style.background=role==="user"?"var(--acc)":"var(--panel2)";
+  d.style.color=role==="user"?"#fff":"var(--txt)";
+  d.style.whiteSpace="pre-wrap";
+  d.style.wordBreak="break-word";
+  d.textContent=text;
+  AI_LOG.appendChild(d);
+  AI_LOG.scrollTop=AI_LOG.scrollHeight;
+}
+async function loadAiStatus(){
+  const st=document.getElementById("ai-status");
+  try{
+    const {data}=await apiFetch("/api/ai/config");
+    if(data&&data.ok){
+      const cfg=data.enabled?"已配置":"未配置（未填写上游端点/密钥）";
+      st.textContent="模型："+(data.model||"—")+" · 上游："+cfg+" · 前台卡片："+(data.public?"已开放":"未开放");
+    }
+  }catch(e){st.textContent="状态获取失败："+e.message;}
+}
+async function aiSend(){
+  const inp=document.getElementById("ai-input");
+  const q=inp.value.trim();
+  if(!q) return;
+  inp.value="";
+  aiBubble("user",q);
+  const btn=document.getElementById("ai-send");
+  btn.disabled=true;
+  try{
+    const {data}=await apiFetch("/api/ai/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:q})});
+    if(data&&data.ok){aiBubble("ai",data.reply||"（无回复）");}
+    else{aiBubble("ai","出错："+((data&&(data.error||data.detail))||"未知错误"));}
+  }catch(e){aiBubble("ai","请求失败："+e.message);}
+  btn.disabled=false;
+}
+document.getElementById("ai-send").onclick=aiSend;
+document.getElementById("ai-input").addEventListener("keydown",e=>{if(e.key==="Enter")aiSend();});
 
 // ===== 统计 =====
 async function loadStats(){
@@ -4145,6 +4214,7 @@ async function init(){
   fillThemeSelect();
   renderLinks(); fillAppearance();
   loadMt(); loadStats(); loadLogs(); loadAccessLog(); loadPrewarm(); loadHostAdmin(); loadThermalAdmin();
+  loadAiStatus();
 }
 init();
 </script></body></html>"""

@@ -520,6 +520,23 @@
     </div>
   </section>
 
+  <section id="ai" class="music open">
+    <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="m-icon">🤖</span>
+      <h2 class="m-title">AI 助手</h2>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="m-body">
+      <div id="ai-log" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;max-height:220px;overflow-y:auto">
+        <div class="m-empty">有问题可以直接问 AI 助手。</div>
+      </div>
+      <div class="geo-row">
+        <input id="ai-input" type="text" placeholder="输入问题，回车发送" autocomplete="off">
+        <button id="ai-btn" type="button">发送</button>
+      </div>
+    </div>
+  </section>
+
   <section id="typhoon" class="music open">
     <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="m-icon">🌀</span>
@@ -682,7 +699,7 @@ const FALLBACK_SECTIONS = [
 // ====== 配置结束 ======
 
 let SECTIONS = JSON.parse(JSON.stringify(FALLBACK_SECTIONS));
-let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,typhoon:true,globalCyclone:true,xwOb:true,xwFc:true,xwAir:true,xwLt:true},groups:[]};
+let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,typhoon:true,globalCyclone:true,xwOb:true,xwFc:true,xwAir:true,xwLt:true,ai:false},groups:[]};
 
 // ====== 主题配色库（200+ 浅/深色系，按色相生成；粉色细分多款）======
 const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
@@ -834,6 +851,7 @@ function applySite(conf){
   const xf = document.getElementById("xw-fc"); if(xf) xf.style.display = mods.xwFc === false ? "none" : "";
   const xa = document.getElementById("xw-air"); if(xa) xa.style.display = mods.xwAir === false ? "none" : "";
   const xl = document.getElementById("xw-lt"); if(xl) xl.style.display = mods.xwLt === false ? "none" : "";
+  const ai = document.getElementById("ai"); if(ai) ai.style.display = mods.ai === false ? "none" : "";
   const tb = document.getElementById("translate-btn");
   if(tb) tb.style.display = mods.translate === true ? "block" : "none";
   if(mods.translate !== true) restoreTranslation();
@@ -1443,11 +1461,47 @@ setInterval(loadXwFc, 30*60*1000);
 setInterval(loadXwAir, 60*60*1000);
 setInterval(loadXwLt, 5*60*1000);
 
-// AI 接口预留：上游配置好后，由对应卡片/交互调用；当前未绑定 UI
+// AI 助手卡片：后台会话免鉴权；未登录需后台开启「前台 AI 助手卡片」开关
 async function callAI(payload){
   const r=await fetch("/api/ai/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload||{})});
   return r.json();
 }
+function aiBubble(role,text){
+  const log=document.getElementById("ai-log");
+  if(!log) return;
+  const first=log.querySelector(".m-empty"); if(first) first.remove();
+  const d=document.createElement("div");
+  d.style.alignSelf=role==="user"?"flex-end":"flex-start";
+  d.style.maxWidth="85%";
+  d.style.padding="8px 12px";
+  d.style.borderRadius="12px";
+  d.style.background=role==="user"?"var(--acc)":"var(--panel2)";
+  d.style.color=role==="user"?"#fff":"var(--txt)";
+  d.style.whiteSpace="pre-wrap";
+  d.style.wordBreak="break-word";
+  d.textContent=text;
+  log.appendChild(d);
+  log.scrollTop=log.scrollHeight;
+}
+async function aiSend(){
+  const inp=document.getElementById("ai-input");
+  const q=(inp.value||"").trim();
+  if(!q) return;
+  inp.value="";
+  aiBubble("user",q);
+  const btn=document.getElementById("ai-btn");
+  if(btn) btn.disabled=true;
+  try{
+    const d=await callAI({message:q});
+    if(d&&d.ok){aiBubble("ai",d.reply||"（无回复）");}
+    else{aiBubble("ai","出错："+((d&&(d.error||d.detail))||"未知错误"));}
+  }catch(e){aiBubble("ai","请求失败："+(e.message||"网络错误"));}
+  if(btn) btn.disabled=false;
+}
+document.getElementById("ai-btn").addEventListener("click",aiSend);
+document.getElementById("ai-input").addEventListener("keydown",function(e){
+  if(e.key==="Enter") aiSend();
+});
 
 // ====== IP 归属地查询 ======
 function renderGeo(d){

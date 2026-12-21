@@ -22,7 +22,8 @@
     "xwFc": true,
     "xwAir": true,
     "xwLt": true,
-    "translate": false
+    "translate": false,
+    "ai": false
   },
   "groups": [
     {
