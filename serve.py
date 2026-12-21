@@ -2341,6 +2341,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path.startswith("/api/access-log"):
                 return  # 日志接口自身的轮询不写入访问日志，避免自我污染
+            if code == 404:
+                return  # 不存在/已下线路径的 404 不写入访问日志，减少噪音
             ms = int((time.time() - self._req_start) * 1000)
             ua = self.headers.get("User-Agent", "-")
             ts = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
