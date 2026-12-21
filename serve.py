@@ -2377,8 +2377,6 @@ RADIO_STATIONS = [
      "emoji": "🌏", "url": "https://streamak0138.akamaized.net/live0138lh-mbm9/_definst_/rti3/chunklist.m3u8"},
     {"id": "rti5", "name": "RTI 亚洲语言台", "desc": "对外广播 · 多语种", "fmt": "hls",
      "emoji": "🌐", "url": "https://streamak0138.akamaized.net/live0138lh-mbm9/_definst_/rti5/chunklist.m3u8"},
-    {"id": "liangyou", "name": "良友电台", "desc": "中文 · 同行频道", "fmt": "mp3",
-     "emoji": "📖", "url": "https://ly729.out.airtime.pro/ly729_b"},
 ]
 
 
