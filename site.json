@@ -17,6 +17,7 @@
     "hitokoto": true,
     "geo": true,
     "typhoon": true,
+    "globalCyclone": true,
     "translate": false
   },
   "groups": [

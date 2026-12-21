@@ -533,6 +533,19 @@
     </div>
   </section>
 
+  <section id="global-cyclone" class="music open">
+    <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="m-icon">🌐</span>
+      <span class="m-title gc-title">全球台风 · Global Tropical Cyclone</span>
+      <span class="m-count" id="gc-count"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="m-body">
+      <div class="m-list" id="gc-list"><div class="m-empty">加载中…</div></div>
+      <div class="m-src gc-src">全球热带气旋（含扰动/低压/风暴/飓风/台风），上游 Xweather；未配置凭据时为预留空态，后端 6 小时缓存。</div>
+    </div>
+  </section>
+
   <section id="about" class="access">
     <div class="a-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="a-icon">ℹ️</span>
@@ -620,7 +633,7 @@ const FALLBACK_SECTIONS = [
 // ====== 配置结束 ======
 
 let SECTIONS = JSON.parse(JSON.stringify(FALLBACK_SECTIONS));
-let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,typhoon:true},groups:[]};
+let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,typhoon:true,globalCyclone:true},groups:[]};
 
 // ====== 主题配色库（200+ 浅/深色系，按色相生成；粉色细分多款）======
 const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
@@ -767,6 +780,7 @@ function applySite(conf){
   const hk = document.getElementById("hitokoto"); if(hk) hk.style.display = mods.hitokoto === false ? "none" : "";
   const geo = document.getElementById("geo"); if(geo) geo.style.display = mods.geo === false ? "none" : "";
   const ty = document.getElementById("typhoon"); if(ty) ty.style.display = mods.typhoon === false ? "none" : "";
+  const gc = document.getElementById("global-cyclone"); if(gc) gc.style.display = mods.globalCyclone === false ? "none" : "";
   const tb = document.getElementById("translate-btn");
   if(tb) tb.style.display = mods.translate === true ? "block" : "none";
   if(mods.translate !== true) restoreTranslation();
@@ -799,8 +813,8 @@ async function loadSite(){
 const TR_ENDPOINT = "https://edge.microsoft.com/translate/translatetext";
 const TR_STATE = { dir: "zh", busy: false, orig: new Map(), cache: { "en": {}, "zh-Hans": {} } };
 const TR_SELECTORS = [".logo", "#announce", ".g-title", ".c-name", ".c-desc",
-  ".nd-title", ".sp-title", ".dm-title", ".eq-title", ".m-title", ".a-title", ".ty-title", ".about-body p",
-  ".nd-src", ".sp-src", ".dm-src", ".eq-src", ".m-src", ".ty-src", ".sp-sub"];
+  ".nd-title", ".sp-title", ".dm-title", ".eq-title", ".m-title", ".a-title", ".ty-title", ".gc-title", ".about-body p",
+  ".nd-src", ".sp-src", ".dm-src", ".eq-src", ".m-src", ".ty-src", ".gc-src", ".sp-sub"];
 const TR_SKIP = ".admin-link,.src-link,.wx-link";
 
 function trCollect(){
@@ -1265,6 +1279,48 @@ async function loadTyphoon(){
 }
 loadTyphoon();
 setInterval(loadTyphoon, 30*60*1000);
+
+// ====== 全球热带气旋（预留上游 Xweather）======
+function renderGlobalCyclone(d){
+  const box=document.getElementById("gc-list");
+  const cnt=document.getElementById("gc-count");
+  if(!box) return;
+  if(!d||!d.ok){
+    const reserved=(d&&d.source==="reserved");
+    box.innerHTML=reserved
+      ? '<div class="m-empty">全球台风上游未配置，预留中<br>Global cyclone source not configured yet.</div>'
+      : '<div class="m-empty">全球台风数据暂不可用 / Unavailable</div>';
+    if(cnt) cnt.textContent="";
+    return;
+  }
+  const sts=d.storms||[];
+  if(cnt) cnt.textContent=sts.length?("活跃 "+sts.length):"";
+  if(!sts.length){
+    box.innerHTML='<div class="m-empty">当前全球无活跃热带气旋<br>No active tropical cyclone worldwide.</div>';
+    return;
+  }
+  box.innerHTML=sts.map(function(s){
+    const coord=(s.lat&&s.lon)?(esc(s.lat)+"°, "+esc(s.lon)+"°"):"—";
+    const press=s.pressure?("气压 "+esc(s.pressure)+" hPa"):"";
+    const wind=s.windSpeed?("风速 "+esc(s.windSpeed)+" km/h"):"";
+    const mv=s.moveSpeed?("移动 "+esc(s.moveDir||"")+" "+esc(s.moveSpeed)+" km/h"):"";
+    const basin=s.basin?('<span class="ty-type">'+esc(s.basin)+'</span>'):"";
+    const meta=[coord,press,wind,mv].filter(Boolean).join(" · ");
+    return '<div class="ty-item">'+
+      '<div class="ty-row"><span class="ty-name">'+esc(s.name||"未命名 Unnamed")+'</span>'+
+      basin+(s.type?'<span class="ty-type">'+esc(s.type)+'</span>':"")+'</div>'+
+      '<div class="ty-meta">'+meta+'</div></div>';
+  }).join("");
+}
+async function loadGlobalCyclone(){
+  try{
+    const r=await fetch("/api/global-cyclone");
+    if(!r.ok) throw new Error("http "+r.status);
+    renderGlobalCyclone(await r.json());
+  }catch(e){ renderGlobalCyclone({ok:false}); }
+}
+loadGlobalCyclone();
+setInterval(loadGlobalCyclone, 30*60*1000);
 
 // AI 接口预留：上游配置好后，由对应卡片/交互调用；当前未绑定 UI
 async function callAI(payload){
