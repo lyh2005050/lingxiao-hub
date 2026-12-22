@@ -1,0 +1,53 @@
+web:
+  address: 127.0.0.1
+  port: 8091
+
+ui:
+  title: "Gatus 状态面板"
+  header: "Gatus 状态面板"
+  dashboard-heading: "健康面板"
+  dashboard-subheading: "实时监控各端点健康状态"
+  default-sort-by: name
+  default-filter-by: none
+
+storage:
+  type: sqlite
+  path: /opt/gatus/data/data.db
+  maximum-number-of-results: 100
+  maximum-number-of-events: 50
+
+alerting:
+  custom:
+    url: "https://sctapi.ftqq.com/${SERVERCHAN_SENDKEY}.send"
+    method: "POST"
+    headers:
+      Content-Type: "application/x-www-form-urlencoded"
+    body: "title=[ALERT_TRIGGERED_OR_RESOLVED] [ENDPOINT_NAME]&desp=[ENDPOINT_GROUP]/[ENDPOINT_NAME] · [ALERT_DESCRIPTION] · 错误: [RESULT_ERRORS]"
+    default-alert:
+      description: "健康检查未通过"
+      send-on-resolved: true
+      failure-threshold: 2
+      success-threshold: 1
+
+endpoints:
+  - name: main-site
+    group: site
+    url: "https://629.pw0769.site"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: custom
+        description: "主站探活失败"
+        send-on-resolved: true
+
+  - name: local-dashy
+    group: site
+    url: "http://127.0.0.1:8090"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+    alerts:
+      - type: custom
+        description: "本机后端探活失败"
+        send-on-resolved: true
