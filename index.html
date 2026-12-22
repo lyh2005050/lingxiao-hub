@@ -560,7 +560,7 @@
     </div>
     <div class="m-body">
       <div class="m-list" id="ty-list"><div class="m-empty">加载中…</div></div>
-      <div class="m-src ty-src">数据来自和风天气热带气旋接口（西北太平洋及南海），后端 1 小时缓存。</div>
+      <div class="m-src ty-src">西北太平洋及南海热带气旋数据，后端 1 小时缓存。</div>
     </div>
   </section>
 
@@ -1052,7 +1052,7 @@ function renderAlerts(list){
       '<div class="a-body">'+esc(body)+'</div>'+
     '</div>';
   }).join("");
-  box.innerHTML=items+'<div class="alerts-src">预警由 WeatherAPI 汇总自官方气象主管部门发布，信息可能存在延迟，以官方发布为准。</div>';
+  box.innerHTML=items+'<div class="alerts-src">预警由官方气象主管部门发布，信息可能存在延迟，以官方发布为准。</div>';
   if(head){
     const tag=document.createElement("span");
     tag.className="w-alert-tag";
@@ -1100,6 +1100,7 @@ function wv(x){return (x==null||x==="")?"--":x;}
 function t1(x){if(x==null||x==="")return "--";const n=Number(x);return isNaN(n)?"--":n.toFixed(1);}
 function renderNow(j){
   const box=document.getElementById("nowgrid"); if(!box) return;
+  if(!j || (j.feelsLike==null&&j.humidity==null&&j.windSpeed==null&&j.pressure==null&&j.vis==null&&j.cloud==null&&j.dew==null&&j.precip==null)){box.innerHTML="";return;}
   const cells=[
     ["体感", t1(j.feelsLike)+"°"],
     ["湿度", wv(j.humidity)+"%"],
@@ -1202,6 +1203,18 @@ async function loadWeather(){
     if(!r.ok) throw new Error("http " + r.status);
     const j = await r.json();
     if(!j.ok) throw new Error("upstream");
+    const hasNow = j.temp!=null && j.temp!=="";
+    if(!hasNow){
+      el.innerHTML = '<span class="w-loc">天气源未配置，暂未接入</span>';
+      el.dataset.ok = "1";
+      renderAlerts(j.alerts);
+      renderNow(null);
+      renderIndices(j.indices);
+      renderAir(j.air);
+      renderHourly(j.hourly);
+      renderForecast(j.daily);
+      return;
+    }
     const icon = emojiOf(j.icon, j.text || "");
     const label = myPos ? "当前位置" : GEO.name;
     const posTag = myPos ? "📍 GPS" : "📍 固定";
