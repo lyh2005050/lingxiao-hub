@@ -1079,8 +1079,8 @@ function renderForecast(list){
   if(!list||!list.length){box.innerHTML="";return;}
   const items=list.map(function(d){
     const dayIcon=emojiOf(d.iconDay,d.textDay||"");
-    const hi=d.tempMax==null||d.tempMax===""?"--":Math.round(Number(d.tempMax))+"°";
-    const lo=d.tempMin==null||d.tempMin===""?"--":Math.round(Number(d.tempMin))+"°";
+    const hi=d.tempMax==null||d.tempMax===""?"--":t1(d.tempMax)+"°";
+    const lo=d.tempMin==null||d.tempMin===""?"--":t1(d.tempMin)+"°";
     const sun=(d.sunrise&&d.sunset)?("🌅"+d.sunrise+"–"+d.sunset):"";
     const uv=(d.uvIndex==null||d.uvIndex==="")?"":"UV "+d.uvIndex;
     const extra=[sun,uv].filter(Boolean).join(" · ");
@@ -1097,16 +1097,17 @@ function renderForecast(list){
   box.innerHTML=items;
 }
 function wv(x){return (x==null||x==="")?"--":x;}
+function t1(x){if(x==null||x==="")return "--";const n=Number(x);return isNaN(n)?"--":n.toFixed(1);}
 function renderNow(j){
   const box=document.getElementById("nowgrid"); if(!box) return;
   const cells=[
-    ["体感", wv(j.feelsLike)+"°"],
+    ["体感", t1(j.feelsLike)+"°"],
     ["湿度", wv(j.humidity)+"%"],
     ["风速", wv(j.windSpeed)+" <small>km/h</small>"],
     ["气压", wv(j.pressure)+" <small>hPa</small>"],
     ["能见度", wv(j.vis)+" <small>km</small>"],
     ["云量", wv(j.cloud)+"%"],
-    ["露点", wv(j.dew)+"°"],
+    ["露点", t1(j.dew)+"°"],
     ["降水", wv(j.precip)+" <small>mm</small>"]
   ];
   box.innerHTML=cells.map(function(c){
@@ -1159,7 +1160,7 @@ function renderHourly(list){
   list.forEach((h,i)=>{
     const t=Number(h.temp); if(isNaN(t)) return;
     dots+='<circle cx="'+pts[i][0].toFixed(1)+'" cy="'+pts[i][1].toFixed(1)+'" r="3" fill="var(--acc)"/>';
-    if(i%2===0) labels+='<text x="'+pts[i][0].toFixed(1)+'" y="'+(pts[i][1]-8).toFixed(1)+'" font-size="10" fill="var(--txt)" text-anchor="middle">'+Math.round(t)+'°</text>';
+    if(i%2===0) labels+='<text x="'+pts[i][0].toFixed(1)+'" y="'+(pts[i][1]-8).toFixed(1)+'" font-size="10" fill="var(--txt)" text-anchor="middle">'+t1(t)+'°</text>';
     const pop=Number(h.pop);
     if(!isNaN(pop)&&pop>0) labels+='<text x="'+pts[i][0].toFixed(1)+'" y="'+(pts[i][1]+15).toFixed(1)+'" font-size="8" fill="var(--acc)" text-anchor="middle">💧'+Math.round(pop)+'%</text>';
     if(i%3===0){const hm=esc((h.fxTime||"").slice(11,16));times+='<text x="'+pts[i][0].toFixed(1)+'" y="'+(H-8)+'" font-size="9" fill="var(--sub)" text-anchor="middle">'+hm+'</text>';}
@@ -1206,7 +1207,7 @@ async function loadWeather(){
     const posTag = myPos ? "📍 GPS" : "📍 固定";
     const cond = j.text || "";
     el.innerHTML = '<span class="w-icon">' + icon + "</span>" +
-      "<span>" + Math.round(Number(j.temp)) + "°C</span>" +
+      "<span>" + t1(j.temp) + "°C</span>" +
       '<span class="w-loc">' + cond + " · " + label + " · 湿" + j.humidity +
       "% · " + (j.windDir || "") + (j.windScale || "") + "级</span>" +
       '<span class="w-pos">' + posTag + "</span>";
@@ -1489,8 +1490,8 @@ function renderXwOb(d){
   const icon=emojiOf(d.icon||"", d.weather||"");
   const loc=[d.place,d.country].filter(Boolean).join(" · ");
   const meta=[
-    d.temp!=null?("温度 "+Math.round(Number(d.temp))+"°C"):null,
-    d.feelsLike!=null?("体感 "+Math.round(Number(d.feelsLike))+"°C"):null,
+    d.temp!=null?("温度 "+t1(d.temp)+"°C"):null,
+    d.feelsLike!=null?("体感 "+t1(d.feelsLike)+"°C"):null,
     d.humidity!=null?("湿度 "+d.humidity+"%"):null,
     d.pressure!=null?("气压 "+d.pressure+" hPa"):null,
     (d.windDir||"")+(d.windSpeed!=null?(" "+d.windSpeed+" km/h"):""),
@@ -1507,7 +1508,7 @@ function renderXwFc(d){
   if(!days.length){ _xwEmpty(box,"当前无预报数据"); return; }
   box.innerHTML=days.map(function(p){
     const icon=emojiOf(p.icon||"", p.weather||"");
-    const t=(p.maxTemp!=null?Math.round(Number(p.maxTemp)):"?")+"° / "+(p.minTemp!=null?Math.round(Number(p.minTemp)):"?")+"°";
+    const t=(p.maxTemp!=null?t1(p.maxTemp):"?")+"° / "+(p.minTemp!=null?t1(p.minTemp):"?")+"°";
     const meta=[p.weather,t,p.pop!=null?("降水 "+p.pop+"%"):null,(p.windDir||"")+(p.windSpeed!=null?(" "+p.windSpeed+" km/h"):"")].filter(Boolean).join(" · ");
     const date=(p.date||"").slice(5,10);
     return '<div class="ty-item"><div class="ty-row"><span class="ty-name">'+icon+" "+esc(date)+"</span><span class=\"ty-type\">"+esc(t)+"</span></div><div class=\"ty-meta\">"+esc(meta)+"</div></div>";
