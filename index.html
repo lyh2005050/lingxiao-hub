@@ -20,10 +20,11 @@
     --bg-grad:linear-gradient(160deg,#ffe6f0 0%,#ffd9e8 48%,#ffeef5 100%);
   }
   /* ===== 节日红皮肤（跨年夜 / 春节，命中日期后由 JS 给 body 加 .festival-red）===== */
+  /* 变量加 !important，压过主题切换写入的内联自定义属性 */
   body.festival-red{
-    --bg:#3a1111; --panel:#4a1818; --panel2:#5a2020; --line:#6e2c2c;
-    --txt:#fdeeee; --sub:#d9a3a3; --acc:#ff5147; --acc-dim:rgba(255,81,71,.20);
-    --bg-grad:linear-gradient(160deg,#4a1414 0%,#5c1b1b 48%,#6e2424 100%);
+    --bg:#3a1111 !important; --panel:#4a1818 !important; --panel2:#5a2020 !important; --line:#6e2c2c !important;
+    --txt:#fdeeee !important; --sub:#d9a3a3 !important; --acc:#ff5147 !important; --acc-dim:rgba(255,81,71,.20) !important;
+    --bg-grad:linear-gradient(160deg,#4a1414 0%,#5c1b1b 48%,#6e2424 100%) !important;
     font-family:"STKaiti","KaiTi","Kaiti SC","PingFang SC","Microsoft YaHei",sans-serif;
   }
   /* ===== 后台可选深色皮肤 ===== */
@@ -767,6 +768,14 @@ function resolveTheme(id){return THEMES[id]||THEMES.pink;}
 function applyTheme(id){
   const t=resolveTheme(id), b=document.body;
   b.classList.remove("theme-dark","festival-red");
+  if(id==="red"){
+    // 节日深红皮肤：清掉上一主题残留的内联变量，交由 CSS 类提供配色
+    ["--bg","--panel","--panel2","--line","--txt","--sub","--acc","--acc-dim","--bg-grad"].forEach(k=>b.style.removeProperty(k));
+    b.classList.add("festival-red");
+    const tc=document.querySelector('meta[name="theme-color"]');
+    if(tc) tc.setAttribute("content","#3a1111");
+    return;
+  }
   for(const k in t.vars) b.style.setProperty(k,t.vars[k]);
   if(t.dark) b.classList.add("theme-dark");
   const tc=document.querySelector('meta[name="theme-color"]');
@@ -1999,6 +2008,7 @@ const SPRING = {
   2029:{eve:"02-12", day1:"02-13"},
   2030:{eve:"02-02", day1:"02-03"},
   2031:{eve:"01-22", day1:"01-23"},
+  2032:{eve:"02-10", day1:"02-11"},
 };
 function md(d){ return String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
 function inFestival(now){
