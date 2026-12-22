@@ -2001,7 +2001,7 @@ loadDomains();
 setInterval(loadDomains, 30*60*1000);
 
 // ====== 节日皮肤：跨年夜 / 春节自动换红 ======
-// 春节表：公历年 -> { eve: 除夕 MM-DD, day1: 正月初一 MM-DD }
+// 春节表：公历年 -> { eve: 除夕 MM-DD, day1: 正月初一 MM-DD }；元宵 = 初一 +14 天
 const SPRING = {
   2027:{eve:"02-05", day1:"02-06"},
   2028:{eve:"01-25", day1:"01-26"},
@@ -2015,14 +2015,14 @@ function inFestival(now){
   const m = md(now), y = now.getFullYear();
   // 跨年夜 / 元旦：12-31、01-01
   if(m==="12-31" || m==="01-01") return true;
-  // 春节：除夕起 4 天（除夕、初一、初二、初三）
+  // 春节：除夕起至正月十五元宵节（元宵 = 初一 +14 天）
   const sp = SPRING[y];
   if(sp){
     const eve = new Date(y, +sp.eve.slice(0,2)-1, +sp.eve.slice(3,5));
-    for(let i=0;i<4;i++){
-      const t = new Date(eve); t.setDate(eve.getDate()+i);
-      if(md(t)===m) return true;
-    }
+    const day1 = new Date(y, +sp.day1.slice(0,2)-1, +sp.day1.slice(3,5));
+    const yuanxiao = new Date(day1); yuanxiao.setDate(day1.getDate()+14);
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if(today >= eve && today <= yuanxiao) return true;
   }
   return false;
 }
