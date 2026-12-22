@@ -529,6 +529,18 @@ QW_LOC = os.environ.get("QW_LOC", "111.7012,40.7925")  # 经度,纬度（呼和�
 QW_CACHE_TTL = int(os.environ.get("QW_CACHE_TTL", "120"))  # 成功结果缓存秒数，窗口内不回源和风
 OM_AIR_HOST = os.environ.get("OM_AIR_HOST", "air-quality-api.open-meteo.com")  # 免 key 空气质量源
 
+# ---- WeatherAPI 新天气源（仅香港主用机配置；冷备/半挂节点不接通）----
+WAPI_KEY = os.environ.get("WAPI_KEY", "")
+WAPI_HOST = os.environ.get("WAPI_HOST", "https://api.weatherapi.com/v1").rstrip("/")
+WAPI_TIMEOUT = float(os.environ.get("WAPI_TIMEOUT", "10"))
+
+# ---- 预警英文机器翻译（Google 翻译免 key 端点；译文缓存，失败回退英文原文）----
+TRANS_ENABLED = os.environ.get("TRANS_ENABLED", "1") == "1"
+TRANS_CACHE_TTL = int(os.environ.get("TRANS_CACHE_TTL", "21600"))  # 译文缓存秒数
+TRANS_TIMEOUT = float(os.environ.get("TRANS_TIMEOUT", "8"))
+_trans_lock = threading.Lock()
+_trans_cache = {}  # hash -> {"zh": str, "ts": float}
+
 # ---- 台风（热带气旋）：复用和风 QW_KEY/QW_HOST，西北太平洋 NP 流域 ----
 TY_CACHE_TTL = int(os.environ.get("TY_CACHE_TTL", "3600"))  # 台风变化慢，1 小时缓存
 _ty_lock = threading.Lock()
@@ -805,6 +817,223 @@ def _fetch_air_om(loc):
             "primary": a.get("primary", ""), "pm25": pm25, "pm10": pm10}
 
 
+def _google_translate(text, sl="en", tl="zh-CN"):
+    """Google 翻译免 key 端点；失败抛异常，由上层回退原文。"""
+    if not text or not str(text).strip():
+        return text
+    q = urllib.parse.quote(text)
+    url = ("https://translate.googleapis.com/translate_a/single"
+           "?client=gtx&sl=%s&tl=%s&dt=t&q=%s" % (sl, tl, q))
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"})
+    with urllib.request.urlopen(req, timeout=TRANS_TIMEOUT) as r:
+        d = json.loads(r.read().decode("utf-8", "ignore") or "{}")
+    return "".join(seg[0] for seg in (d[0] or []) if seg and seg[0])
+
+
+def translate_text(text, sl="en", tl="zh-CN"):
+    """翻译单段文本并按原文缓存；未启用、空串或翻译失败时回退英文原文。"""
+    if not TRANS_ENABLED or text is None:
+        return text
+    text = str(text)
+    if not text.strip():
+        return text
+    h = hashlib.md5((sl + "|" + tl + "|" + text).encode("utf-8")).hexdigest()
+    now = time.time()
+    with _trans_lock:
+        ent = _trans_cache.get(h)
+        if ent and now - ent["ts"] < TRANS_CACHE_TTL:
+            return ent["zh"]
+    try:
+        zh = (_google_translate(text, sl, tl) or "").strip() or text
+    except Exception:
+        return text
+    with _trans_lock:
+        _trans_cache[h] = {"zh": zh, "ts": now}
+    return zh
+
+
+# ===== WeatherAPI 新源映射 =====
+_WAPI_WIND_DIR = {
+    "N": "北", "NNE": "东北偏北", "NE": "东北", "ENE": "东北偏东",
+    "E": "东", "ESE": "东南偏东", "SE": "东南", "SSE": "东南偏南",
+    "S": "南", "SSW": "西南偏南", "SW": "西南", "WSW": "西南偏西",
+    "W": "西", "WNW": "西北偏西", "NW": "西北", "NNW": "西北偏北",
+}
+_WAPI_SEV_COLOR = {
+    "extreme": "red", "severe": "red", "moderate": "orange", "minor": "yellow",
+}
+
+
+def _wapi_wind_scale(kph):
+    """按蒲福风级由风速（kph）估算风级，缺省返回 None。"""
+    try:
+        kph = float(kph)
+    except (TypeError, ValueError):
+        return None
+    if kph < 1:
+        return 0
+    if kph < 12:
+        return 1
+    if kph < 20:
+        return 2
+    if kph < 29:
+        return 3
+    if kph < 39:
+        return 4
+    if kph < 50:
+        return 5
+    if kph < 62:
+        return 6
+    if kph < 75:
+        return 7
+    if kph < 89:
+        return 8
+    if kph < 103:
+        return 9
+    if kph < 118:
+        return 10
+    if kph < 134:
+        return 11
+    return 12
+
+
+def _wapi_icon(icon):
+    if not icon:
+        return None
+    return "https:" + icon if icon.startswith("//") else icon
+
+
+def _wapi_get(path, query):
+    query = dict(query)
+    query["key"] = WAPI_KEY
+    qs = urllib.parse.urlencode(query)
+    url = "%s/%s?%s" % (WAPI_HOST, path.lstrip("/"), qs)
+    req = urllib.request.Request(url, headers={"User-Agent": "dashy/1.0"})
+    with urllib.request.urlopen(req, timeout=WAPI_TIMEOUT) as r:
+        return json.loads(r.read().decode("utf-8", "ignore") or "{}")
+
+
+def _wapi_norm_air(aq):
+    if not aq:
+        return None
+    pm25, pm10 = aq.get("pm2_5"), aq.get("pm10")
+    a = _aqi_from_pm(pm25, pm10) or {}
+    return {"aqi": a.get("aqi"), "category": a.get("category"), "color": a.get("color"),
+            "primary": a.get("primary", ""), "pm25": pm25, "pm10": pm10}
+
+
+def _wapi_norm_current(c):
+    cond = c.get("condition") or {}
+    return {
+        "icon": _wapi_icon(cond.get("icon")),
+        "text": cond.get("text"),
+        "temp": c.get("temp_c"),
+        "windDir": _WAPI_WIND_DIR.get(c.get("wind_dir"), c.get("wind_dir")),
+        "windScale": _wapi_wind_scale(c.get("wind_kph")),
+        "windSpeed": c.get("wind_kph"),
+        "humidity": c.get("humidity"),
+        "feelsLike": c.get("feelslike_c"),
+        "pressure": c.get("pressure_mb"),
+        "vis": c.get("vis_km"),
+        "cloud": c.get("cloud"),
+        "dew": c.get("dewpoint_c"),
+        "precip": c.get("precip_mm"),
+        "obsTime": c.get("last_updated"),
+    }
+
+
+def _wapi_norm_day(day, astro, date):
+    cond = day.get("condition") or {}
+    return {
+        "date": date,
+        "textDay": cond.get("text"),
+        "textNight": cond.get("text"),
+        "iconDay": _wapi_icon(cond.get("icon")),
+        "iconNight": _wapi_icon(cond.get("icon")),
+        "tempMax": day.get("maxtemp_c"),
+        "tempMin": day.get("mintemp_c"),
+        "windDir": None,
+        "windScale": _wapi_wind_scale(day.get("maxwind_kph")),
+        "windSpeed": day.get("maxwind_kph"),
+        "humidity": day.get("avghumidity"),
+        "precip": day.get("totalprecip_mm"),
+        "uvIndex": day.get("uv"),
+        "vis": day.get("avgvis_km"),
+        "cloud": None,
+        "sunrise": (astro or {}).get("sunrise"),
+        "sunset": (astro or {}).get("sunset"),
+        "moonPhase": (astro or {}).get("moon_phase"),
+    }
+
+
+def _wapi_norm_hour(h):
+    cond = h.get("condition") or {}
+    pop = max(h.get("chance_of_rain") or 0, h.get("chance_of_snow") or 0)
+    return {
+        "fxTime": h.get("time"),
+        "temp": h.get("temp_c"),
+        "icon": _wapi_icon(cond.get("icon")),
+        "text": cond.get("text"),
+        "windDir": _WAPI_WIND_DIR.get(h.get("wind_dir"), h.get("wind_dir")),
+        "windScale": _wapi_wind_scale(h.get("wind_kph")),
+        "windSpeed": h.get("wind_kph"),
+        "humidity": h.get("humidity"),
+        "pop": pop,
+        "precip": h.get("precip_mm"),
+        "pressure": h.get("pressure_mb"),
+        "cloud": h.get("cloud"),
+        "dew": h.get("dewpoint_c"),
+    }
+
+
+def _wapi_norm_alert(a):
+    """归一化 WeatherAPI 预警；英文标题/正文/指南经机器翻译，失败回退原文。"""
+    sev = (a.get("severity") or "").lower()
+    return {
+        "id": hashlib.md5((str(a.get("headline")) + "|" + str(a.get("effective"))).encode("utf-8")).hexdigest(),
+        "sender": "WeatherAPI",
+        "type": translate_text(a.get("event")),
+        "icon": None,
+        "color": _WAPI_SEV_COLOR.get(sev, "gray"),
+        "severity": a.get("severity"),
+        "headline": translate_text(a.get("headline")),
+        "description": translate_text(a.get("desc")),
+        "instruction": translate_text(a.get("instruction")),
+        "issuedTime": a.get("effective"),
+        "expireTime": a.get("expires"),
+    }
+
+
+def fetch_wapi(loc):
+    """一次 forecast 拉取实况/3 天/逐时/空气/预警，映射为本站天气结构。"""
+    lon, lat = (loc.split(",") + [None, None])[:2]
+    if not WAPI_KEY:
+        raise RuntimeError("weatherapi key not configured")
+    q = "%s,%s" % (lat, lon)
+    data = _wapi_get("forecast.json", {
+        "q": q, "days": 3, "aqi": "yes", "alerts": "yes", "lang": "zh_cmn",
+    })
+    c = data.get("current") or {}
+    out = {
+        "ok": True,
+        "icon": None, "text": None, "temp": None, "windDir": None,
+        "windScale": None, "windSpeed": None, "humidity": None,
+        "feelsLike": None, "pressure": None, "vis": None, "cloud": None,
+        "dew": None, "precip": None, "obsTime": None,
+        "daily": [], "hourly": [], "air": None, "indices": [], "alerts": [],
+    }
+    out.update(_wapi_norm_current(c))
+    out["air"] = _wapi_norm_air(c.get("air_quality"))
+    fc = data.get("forecast", {}).get("forecastday", []) or []
+    for day in fc:
+        out["daily"].append(_wapi_norm_day(day.get("day") or {}, day.get("astro"), day.get("date")))
+        for h in (day.get("hour") or []):
+            out["hourly"].append(_wapi_norm_hour(h))
+    out["alerts"] = [_wapi_norm_alert(a) for a in (data.get("alerts", {}).get("alert") or [])]
+    return out
+
+
 def _norm_alert(a):
     ct = a.get("color") or {}
     et = a.get("eventType") or {}
@@ -851,8 +1080,13 @@ def _filter_alerts(out):
 
 
 def fetch_qweather(loc):
-    # 未配置和风 Key（和风回源已停用）：不向和风发请求，仅保留 Open-Meteo 空气，其余空态
+    # 和风已停用：新天气源走 WeatherAPI；未配置新源时返回空态，空气兜底 Open-Meteo
     if not QW_KEY:
+        if WAPI_KEY:
+            try:
+                return fetch_wapi(loc)
+            except Exception:
+                pass
         out = {
             "ok": True, "icon": None, "text": None, "temp": None,
             "windDir": None, "windScale": None, "windSpeed": None,

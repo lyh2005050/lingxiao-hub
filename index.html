@@ -1052,7 +1052,7 @@ function renderAlerts(list){
       '<div class="a-body">'+esc(body)+'</div>'+
     '</div>';
   }).join("");
-  box.innerHTML=items+'<div class="alerts-src">预警由和风天气转自官方气象主管部门发布，信息可能存在延迟，以官方发布为准。</div>';
+  box.innerHTML=items+'<div class="alerts-src">预警由 WeatherAPI 汇总自官方气象主管部门发布，信息可能存在延迟，以官方发布为准。</div>';
   if(head){
     const tag=document.createElement("span");
     tag.className="w-alert-tag";
@@ -1237,7 +1237,7 @@ function locate(){
     { timeout: 6000, maximumAge: 300000, enableHighAccuracy: false }
   );
 }
-// 天气刷新间隔（毫秒）。免费额度内建议 60000；改小会更快消耗和风月额度
+// 天气刷新间隔（毫秒）。免费额度内建议 60000；改小会更快消耗月度调用额度
 const WEATHER_INTERVAL = 60 * 1000;
 const LOCATE_INTERVAL = 5 * 60 * 1000;  // 每 5 分钟重新取一次位置，跟随移动
 loadWeather();
