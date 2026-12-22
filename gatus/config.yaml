@@ -22,7 +22,11 @@ alerting:
     method: "POST"
     headers:
       Content-Type: "application/x-www-form-urlencoded"
-    body: "title=[ALERT_TRIGGERED_OR_RESOLVED] [ENDPOINT_NAME]&desp=[ENDPOINT_GROUP]/[ENDPOINT_NAME] · [ALERT_DESCRIPTION] · 错误: [RESULT_ERRORS]"
+    placeholders:
+      ALERT_TRIGGERED_OR_RESOLVED:
+        TRIGGERED: "故障"
+        RESOLVED: "恢复"
+    body: "title=[ALERT_TRIGGERED_OR_RESOLVED] [ENDPOINT_NAME]&desp=端点：[ENDPOINT_GROUP]/[ENDPOINT_NAME]｜地址：[ENDPOINT_URL]｜说明：[ALERT_DESCRIPTION]｜条件：[RESULT_CONDITIONS]｜错误：[RESULT_ERRORS]"
     default-alert:
       description: "健康检查未通过"
       send-on-resolved: true
