@@ -851,6 +851,21 @@ def _filter_alerts(out):
 
 
 def fetch_qweather(loc):
+    # 未配置和风 Key（和风回源已停用）：不向和风发请求，仅保留 Open-Meteo 空气，其余空态
+    if not QW_KEY:
+        out = {
+            "ok": True, "icon": None, "text": None, "temp": None,
+            "windDir": None, "windScale": None, "windSpeed": None,
+            "humidity": None, "feelsLike": None, "pressure": None,
+            "vis": None, "cloud": None, "dew": None, "precip": None,
+            "obsTime": None, "daily": [], "hourly": [], "air": None,
+            "indices": [], "alerts": [],
+        }
+        try:
+            out["air"] = _fetch_air_om(loc)
+        except Exception:
+            out["air"] = None
+        return out
     # 实况天气（对齐和风 App 顶部当前天气）
     now_data = _qw_get("/v7/weather/now", {"location": loc, "key": QW_KEY})
     if now_data.get("code") != "200":
@@ -961,6 +976,8 @@ def get_weather(loc=None):
 
 def _ty_fetch():
     """回源和风热带气旋：先取 NP 流域当前年台风列表，再为活跃台风取实况路径。"""
+    if not QW_KEY:
+        raise RuntimeError("qweather key disabled")
     year = datetime.now().year
     lst = _qw_get("/v7/tropical/storm-list",
                   {"key": QW_KEY, "basin": "NP", "year": str(year)})
