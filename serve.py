@@ -526,7 +526,7 @@ def _public_site(site):
 QW_KEY = os.environ.get("QW_KEY", "")
 QW_HOST = os.environ.get("QW_HOST", "devapi.qweather.com")
 QW_LOC = os.environ.get("QW_LOC", "111.7012,40.7925")  # 经度,纬度（呼和浩特赛罕区）
-QW_CACHE_TTL = int(os.environ.get("QW_CACHE_TTL", "120"))  # 成功结果缓存秒数，窗口内不回源 WeatherAPI
+QW_CACHE_TTL = int(os.environ.get("QW_CACHE_TTL", "120"))  # 成功结果缓存秒数，窗口内不回源上游
 OM_AIR_HOST = os.environ.get("OM_AIR_HOST", "air-quality-api.open-meteo.com")  # 免 key 空气质量源
 
 # ---- WeatherAPI 新天气源（仅香港主用机配置；冷备/半挂节点不接通）----
