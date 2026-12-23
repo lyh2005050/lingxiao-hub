@@ -2883,6 +2883,9 @@ BING_ENDPOINT = os.environ.get("BING_ENDPOINT", "https://ssl.bing.com/webmaster/
 _in_lock = threading.Lock()
 _in_last = {"ts": 0, "ok": None, "code": None, "count": 0, "detail": ""}
 
+_bing_lock = threading.Lock()
+_bing_last = {"ts": 0, "ok": None, "code": None, "count": 0, "detail": ""}
+
 
 def _ai_summary():
     """后台 AI 配置摘要：密钥只回显尾号，不返回完整值。"""
@@ -2974,6 +2977,29 @@ def indexnow_submit():
     except Exception as e:
         return {"ok": False, "error": type(e).__name__, "detail": str(e)[:200]}
 
+
+
+def bing_submit():
+    """经 Bing 站长后台 JSON API 批量提交本站 URL。200 视为受理；未配置 key 则降级关闭。"""
+    if not BING_API_KEY:
+        return {"ok": False, "reason": "no-key"}
+    payload = {"siteUrl": BING_SITE, "urlList": IN_URLS}
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    url = "%s/SubmitUrlBatch?apikey=%s" % (BING_ENDPOINT, BING_API_KEY)
+    req = urllib.request.Request(
+        url, data=data, method="POST",
+        headers={"Content-Type": "application/json; charset=utf-8", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            code = r.status
+            detail = r.read(200).decode("utf-8", "ignore")
+        ok = code == 200
+        return {"ok": ok, "code": code, "count": len(IN_URLS), "detail": detail[:200]}
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "code": e.code, "detail": e.read(200).decode("utf-8", "ignore")[:200]}
+    except Exception as e:
+        return {"ok": False, "error": type(e).__name__, "detail": str(e)[:200]}
 
 
 def _indexnow_worker():
@@ -3600,6 +3626,7 @@ class Handler(BaseHTTPRequestHandler):
             "kiwi": dict(_kiwi_stat),
             "domains": dict(_dom_stat),
             "indexnow": dict(_in_last),
+            "bing": dict(_bing_last),
         }
 
     def do_HEAD(self):
@@ -3972,6 +3999,10 @@ class Handler(BaseHTTPRequestHandler):
             with _in_lock:
                 self._send_json(200, {"ok": True, "last": dict(_in_last), "urls": len(IN_URLS)})
             return
+        if path == "/api/bing/status":
+            with _bing_lock:
+                self._send_json(200, {"ok": True, "last": dict(_bing_last), "urls": len(IN_URLS), "configured": bool(BING_API_KEY)})
+            return
         if path == "/api/indexnow":
             q = urllib.parse.parse_qs(urlparse(self.path).query)
             tok = q.get("token", [""])[0]
@@ -4225,6 +4256,14 @@ class Handler(BaseHTTPRequestHandler):
             with _in_lock:
                 _in_last.update({"ts": time.time(), **res})
             _admin_log("indexnow", "ip=%s ok=%s" % (self._client_ip(), res.get("ok")))
+            self._send_json(200 if res.get("ok") else 502, res)
+            return
+
+        if path == "/api/admin/bing/submit":
+            res = bing_submit()
+            with _bing_lock:
+                _bing_last.update({"ts": time.time(), **res})
+            _admin_log("bing-submit", "ip=%s ok=%s" % (self._client_ip(), res.get("ok")))
             self._send_json(200 if res.get("ok") else 502, res)
             return
 
@@ -4491,6 +4530,11 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
     <div class="bar"><button class="ghost" id="btn-indexnow">立即提交</button>
     <a class="ghost" href="/api/admin/export" download="dashy-backup.json">⬇ 导出配置备份</a></div>
     <div class="msg" id="in-msg"></div>
+  </div>
+  <div class="card">
+    <b>必应站长后台批量提交（Bing）</b>
+    <div class="bar"><button class="ghost" id="btn-bing">立即提交</button></div>
+    <div class="msg" id="bing-msg"></div>
   </div>
   <div class="card">
     <b>🔥 上游缓存预热</b>
@@ -4888,7 +4932,7 @@ async function loadStats(){
   const s=d.stats;
   const top=(s.top||[]).map(x=>'<tr><td>'+esc(x.path)+'</td><td>'+x.count+'</td></tr>').join("")||'<tr><td colspan="2" class="empty">暂无</td></tr>';
   const recent=(s.recent||[]).slice(0,10).map(e=>'<tr><td>'+esc(e.time)+'</td><td>'+esc(e.path)+'</td><td>'+esc(e.code)+'</td></tr>').join("");
-  const w=s.weather||{}, m=s.music||{}, i=s.indexnow||{};
+  const w=s.weather||{}, m=s.music||{}, i=s.indexnow||{}, g=s.bing||{};
   const nd=s.nodes||{}, pp=s.propagation||{}, kw=s.kiwi||{}, dm=s.domains||{};
   box.innerHTML=
    '<div class="stat-grid">'+
@@ -4903,7 +4947,8 @@ async function loadStats(){
    '</div>'+
    '<b>热门路径</b><table><tr><th>路径</th><th>次数</th></tr>'+top+'</table>'+
    '<b style="display:block;margin-top:12px">最近访问</b><table><tr><th>时间</th><th>路径</th><th>状态</th></tr>'+recent+'</table>'+
-   '<div class="note" style="margin-top:10px">IndexNow：'+(i.ok==null?"未提交":(i.ok?"已受理":"失败"))+' · '+(i.detail||"")+'</div>';
+   '<div class="note" style="margin-top:10px">IndexNow：'+(i.ok==null?"未提交":(i.ok?"已受理":"失败"))+' · '+(i.detail||"")+'</div>'+
+   '<div class="note" style="margin-top:6px">Bing：'+(g.ok==null?"未提交":(g.ok?"已受理":"失败"))+' · '+(g.detail||"")+'</div>';
   }catch(e){ box.innerHTML='<div class="empty">加载失败：'+esc(e.message||"")+'</div>'; }
 }
 
@@ -4930,6 +4975,17 @@ async function submitIndexNow(ev){
   restore();
 }
 document.getElementById("btn-indexnow").onclick=submitIndexNow;
+
+async function submitBing(ev){
+  const el=document.getElementById("bing-msg"); const restore=busy(ev&&ev.currentTarget,"提交中…");
+  el.textContent="提交中…";
+  try{
+    const {data}=await apiFetch("/api/admin/bing/submit",{method:"POST"});
+    el.textContent=data&&data.ok?("已受理，提交 "+(data.count||0)+" 条 URL"):("提交失败："+((data&&(data.detail||data.error||data.reason))||""));
+  }catch(e){el.textContent="提交失败："+(e.message||"");}
+  restore();
+}
+document.getElementById("btn-bing").onclick=submitBing;
 
 async function loadLogs(){
   try{

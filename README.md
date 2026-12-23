@@ -87,6 +87,9 @@ python3 serve.py  # 默认监听 80，需要 root；改 PORT=8080 可免 root �
 | `IN_KEY` | 空 | IndexNow 密钥，根目录需放同名 `{key}.txt` |
 | `IN_SITE` | `https://example.com` | 站点地址，IndexNow 提交时用 |
 | `IN_HOST` | `example.com` | 对应主机名，需与 `IN_SITE` 一致 |
+| `BING_API_KEY` | 空 | Bing 站长后台 API Key（Settings → API Access → API Key），留空则 Bing 直连接口关闭 |
+| `BING_SITE` | `https://example.com` | 已在 Bing 验证通过的站点地址 |
+| `BING_ENDPOINT` | `https://ssl.bing.com/webmaster/api.svc/json` | Bing 站长 API 基址，一般无需改 |
 | `DS_KEY` | 空 | DeepSeek API Key；后台「维护」页启用 AI 助手后生效，留空返回 503 |
 | `DS_HOST` | `https://api.deepseek.com` | AI 接口地址，可换第三方 OpenAI 兼容平台 |
 | `DS_MODEL` | `deepseek-chat` | 模型名，另可选 `deepseek-reasoner` |
