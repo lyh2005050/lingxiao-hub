@@ -61,6 +61,7 @@ _EDGE_CACHE = {
     "/api/xw/fc": 300,
     "/api/xw/air": 600,
     "/api/xw/lightning": 120,
+    "/api/marine": 300,
 }
 
 # 后台登录会话（内存态，进程重启即失效，需重新登录）
@@ -370,7 +371,7 @@ def _default_site():
                      "nodes": True, "propagation": True, "domains": True, "thermal": True,
                      "host": True, "hitokoto": True, "geo": True, "typhoon": True,
                      "globalCyclone": True, "xwOb": True, "xwFc": True, "xwAir": True,
-                     "xwLt": True, "translate": False, "ai": False},
+                     "xwLt": True, "sanya": True, "translate": False, "ai": False},
         "groups": [
             {"id": "g1", "icon": "📡", "title": "无线电 / SDR", "links": [
                 {"id": "l1", "icon": "📡", "name": "just Jakob WebSDR", "url": "https://sdr2.justjakob.de/", "desc": "德国公开短波接收", "hidden": False, "pinned": False},
@@ -420,7 +421,7 @@ def _load_site():
             if isinstance(mods, dict):
                 for k in ("weather", "music", "radio", "access", "earthquake", "nodes",
                       "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon",
-                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt", "ai"):
+                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt", "sanya", "ai"):
                     site["modules"][k] = bool(mods.get(k, k != "ai"))
                 site["modules"]["translate"] = bool(mods.get("translate", False))
             if isinstance(data.get("groups"), list):
@@ -482,7 +483,7 @@ def _clean_site(data):
     if isinstance(mods, dict):
         for k in ("weather", "music", "radio", "access", "earthquake", "nodes",
                       "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon",
-                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt", "ai"):
+                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt", "sanya", "ai"):
             out["modules"][k] = bool(mods.get(k, k != "ai"))
         out["modules"]["translate"] = bool(mods.get("translate", False))
     groups = []
@@ -533,6 +534,13 @@ OM_AIR_HOST = os.environ.get("OM_AIR_HOST", "air-quality-api.open-meteo.com")  #
 WAPI_KEY = os.environ.get("WAPI_KEY", "")
 WAPI_HOST = os.environ.get("WAPI_HOST", "https://api.weatherapi.com/v1").rstrip("/")
 WAPI_TIMEOUT = float(os.environ.get("WAPI_TIMEOUT", "10"))
+
+# ---- 三亚卡片：天气走 Xweather 固定坐标，海洋浪况/潮汐走 WeatherAPI marine.json ----
+SANYA_LOC = os.environ.get("SANYA_LOC", "109.51,18.25")  # 经度,纬度（海南三亚）
+MARINE_CACHE_TTL = int(os.environ.get("MARINE_CACHE_TTL", "1800"))  # 海洋浪况变化慢，30 分钟缓存
+_marine_lock = threading.Lock()
+_marine_cache = {}
+_marine_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
 
 # ---- 预留可插拔天气源（通用接入位；默认未启用，返回空态，不向外发请求）----
 # 以后接入任意天气 API：置 WEATHER_ENABLED=1，填 WEATHER_BASE_URL / WEATHER_API_KEY，
@@ -1043,6 +1051,82 @@ def fetch_wapi(loc):
     return out
 
 
+def _wapi_norm_marine(data):
+    """归一化 WeatherAPI marine.json：当前浪况 + 逐日浪高极值/潮汐。缺字段留空。"""
+    loc = data.get("location") or {}
+    days = []
+    cur = None
+    for fd in (data.get("forecast", {}).get("forecastday") or []):
+        hours = fd.get("hour") or []
+        tides = [{"time": t.get("tide_time"), "height": t.get("tide_height_mt"),
+                  "type": t.get("tide_type")} for t in (fd.get("tides") or []) if isinstance(t, dict)]
+        wh = [h.get("sig_ht_mt") for h in hours if isinstance(h, dict) and h.get("sig_ht_mt") is not None]
+        sh = [h.get("swell_ht_mt") for h in hours if isinstance(h, dict) and h.get("swell_ht_mt") is not None]
+        days.append({
+            "date": fd.get("date"),
+            "waveHeightMax": max(wh) if wh else None,
+            "swellHeightMax": max(sh) if sh else None,
+            "tides": tides,
+        })
+        if cur is None and hours and isinstance(hours[0], dict):
+            h0 = hours[0]
+            cur = {
+                "waveHeight": h0.get("sig_ht_mt"),
+                "swellHeight": h0.get("swell_ht_mt"),
+                "swellDir": h0.get("swell_dir_16_point"),
+                "swellPeriod": h0.get("swell_period_secs"),
+                "waterTemp": h0.get("water_temp_c"),
+            }
+    return {"place": loc.get("name") or "三亚", "country": loc.get("country") or "中国",
+            "current": cur, "days": days}
+
+
+def fetch_marine():
+    if not WAPI_KEY:
+        return {"ok": False, "source": "reserved", "error": "not_configured"}
+    lon, lat = (SANYA_LOC.split(",") + [None, None])[:2]
+    q = "%s,%s" % (lat, lon)
+    data = _wapi_get("marine.json", {"q": q, "days": 3, "tides": "yes", "lang": "zh_cmn"})
+    out = _wapi_norm_marine(data)
+    out["ok"] = True
+    return out
+
+
+def get_marine():
+    """海洋浪况/潮汐：带缓存与单飞；上游失败兜底上次成功；再失败返回空态。"""
+    now = time.time()
+    if not WAPI_KEY:
+        return {"ok": False, "source": "reserved", "error": "not_configured"}
+    with _marine_lock:
+        ent = _marine_cache.get("default")
+        if ent and now - ent["ts"] < MARINE_CACHE_TTL:
+            out = dict(ent["data"])
+            out["source"] = "cache"
+            return out
+        try:
+            data = fetch_marine()
+            if not data.get("ok"):
+                raise RuntimeError(data.get("error") or "marine")
+            _marine_cache["default"] = {"data": data, "ts": now}
+            _marine_stat["calls"] += 1
+            _marine_stat["ok"] += 1
+            _marine_stat["last_err"] = None
+            out = dict(data)
+            out["source"] = "live"
+            return out
+        except Exception as e:
+            _marine_stat["calls"] += 1
+            _marine_stat["fail"] += 1
+            _marine_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+            _marine_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
+            if ent:
+                out = dict(ent["data"])
+                out["source"] = "stale"
+                return out
+            return {"ok": False, "source": "fallback", "error": "marine"}
+
+
+
 def _norm_alert(a):
     ct = a.get("color") or {}
     et = a.get("eventType") or {}
@@ -1454,6 +1538,7 @@ _XW_COUNTRY_CN = {"cn": "中国"}
 _XW_CITY_CN = {
     "hohhot": "呼和浩特",
     "huhhot": "呼和浩特",
+    "sanya": "三亚",
 }
 
 
@@ -1465,8 +1550,17 @@ def _xw_map(table, val):
 
 
 def _xw_map_city(val):
-    """城市名中文化；空值回退空串。"""
-    return _xw_map(_XW_CITY_CN, val)
+    """城市名中文化；兼容 'sanya/fenghuang' 这类斜杠复合名，取首段查表；空值回退空串。"""
+    if val is None or val == "":
+        return ""
+    v = str(val).strip()
+    low = v.lower()
+    if low in _XW_CITY_CN:
+        return _XW_CITY_CN[low]
+    head = low.split("/")[0].strip()
+    if head in _XW_CITY_CN:
+        return _XW_CITY_CN[head]
+    return v
 
 
 # ===== Xweather 常规气象：观测 / 预报 / 空气 / 雷电 =====
@@ -3575,6 +3669,12 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 self._send_json(502, {"ok": False, "error": "upstream"})
             return
+        if path == "/api/marine":
+            try:
+                self._send_json(200, get_marine())
+            except Exception:
+                self._send_json(502, {"ok": False, "error": "upstream"})
+            return
         if path == "/api/eq":
             try:
                 self._send_json(200, get_earthquakes())
@@ -4173,6 +4273,7 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
       <label class="chk"><input type="checkbox" id="ap-mod-xwfc"> Xweather 预报</label>
       <label class="chk"><input type="checkbox" id="ap-mod-xwair"> Xweather 空气</label>
       <label class="chk"><input type="checkbox" id="ap-mod-xwlt"> 全球雷电</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-sanya"> 三亚天气海况</label>
       <label class="chk"><input type="checkbox" id="ap-mod-translate"> 站内翻译（中英互译）</label>
       <label class="chk"><input type="checkbox" id="ap-mod-ai"> 前台 AI 助手卡片</label>
     </label>
@@ -4482,6 +4583,7 @@ function fillAppearance(){
   document.getElementById("ap-mod-xwfc").checked=SITE.modules.xwFc!==false;
   document.getElementById("ap-mod-xwair").checked=SITE.modules.xwAir!==false;
   document.getElementById("ap-mod-xwlt").checked=SITE.modules.xwLt!==false;
+  document.getElementById("ap-mod-sanya").checked=SITE.modules.sanya!==false;
   document.getElementById("ap-mod-translate").checked=!!SITE.modules.translate;
   document.getElementById("ap-mod-ai").checked=!!SITE.modules.ai;
 }
@@ -4492,7 +4594,7 @@ async function saveAppearance(ev){
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
   SITE.theme=document.getElementById("ap-theme").value;
-  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,radio:document.getElementById("ap-mod-radio").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,typhoon:document.getElementById("ap-mod-typhoon").checked,globalCyclone:document.getElementById("ap-mod-globalcyclone").checked,xwOb:document.getElementById("ap-mod-xwob").checked,xwFc:document.getElementById("ap-mod-xwfc").checked,xwAir:document.getElementById("ap-mod-xwair").checked,xwLt:document.getElementById("ap-mod-xwlt").checked,translate:document.getElementById("ap-mod-translate").checked,ai:document.getElementById("ap-mod-ai").checked};
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,radio:document.getElementById("ap-mod-radio").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,typhoon:document.getElementById("ap-mod-typhoon").checked,globalCyclone:document.getElementById("ap-mod-globalcyclone").checked,xwOb:document.getElementById("ap-mod-xwob").checked,xwFc:document.getElementById("ap-mod-xwfc").checked,xwAir:document.getElementById("ap-mod-xwair").checked,xwLt:document.getElementById("ap-mod-xwlt").checked,sanya:document.getElementById("ap-mod-sanya").checked,translate:document.getElementById("ap-mod-translate").checked,ai:document.getElementById("ap-mod-ai").checked};
   try{
     const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
     if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));

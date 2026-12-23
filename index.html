@@ -641,6 +641,18 @@
     </div>
   </section>
 
+  <section id="sanya" class="music open">
+    <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="m-icon">🌊</span>
+      <span class="m-title">三亚 · 天气与海况</span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="m-body">
+      <div class="m-list" id="sy-list"><div class="m-empty">加载中…</div></div>
+      <div class="m-src sy-src">天气来自 Xweather 固定坐标；海浪/涌浪/潮汐来自 WeatherAPI marine（按套餐档位返回），后端 30 分钟缓存。</div>
+    </div>
+  </section>
+
   <section id="about" class="access">
     <div class="a-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="a-icon">ℹ️</span>
@@ -729,7 +741,7 @@ const FALLBACK_SECTIONS = [
 // ====== 配置结束 ======
 
 let SECTIONS = JSON.parse(JSON.stringify(FALLBACK_SECTIONS));
-let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,typhoon:true,globalCyclone:true,xwOb:true,xwFc:true,xwAir:true,xwLt:true,ai:false},groups:[]};
+let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,typhoon:true,globalCyclone:true,xwOb:true,xwFc:true,xwAir:true,xwLt:true,sanya:true,ai:false},groups:[]};
 
 // ====== 主题配色库（200+ 浅/深色系，按色相生成；粉色细分多款）======
 const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
@@ -890,6 +902,7 @@ function applySite(conf){
   const xf = document.getElementById("xw-fc"); if(xf) xf.style.display = mods.xwFc === false ? "none" : "";
   const xa = document.getElementById("xw-air"); if(xa) xa.style.display = mods.xwAir === false ? "none" : "";
   const xl = document.getElementById("xw-lt"); if(xl) xl.style.display = mods.xwLt === false ? "none" : "";
+  const sy = document.getElementById("sanya"); if(sy) sy.style.display = mods.sanya === false ? "none" : "";
   const ai = document.getElementById("ai"); if(ai) ai.style.display = mods.ai === false ? "none" : "";
   const tb = document.getElementById("translate-btn");
   if(tb) tb.style.display = mods.translate === true ? "block" : "none";
@@ -1604,6 +1617,73 @@ setInterval(loadXwOb, 10*60*1000);
 setInterval(loadXwFc, 30*60*1000);
 setInterval(loadXwAir, 60*60*1000);
 setInterval(loadXwLt, 5*60*1000);
+
+// ====== 三亚 · 天气与海况（天气走 Xweather 固定坐标，海洋走 WeatherAPI marine）======
+const SANYA={lon:"109.51",lat:"18.25"};
+function _syItem(name,type,meta,icon){
+  return '<div class="ty-item"><div class="ty-row"><span class="ty-name">'+(icon?icon+" ":"")+esc(name)+'</span>'+(type?'<span class="ty-type">'+esc(type)+'</span>':'')+'</div><div class="ty-meta">'+esc(meta||"")+'</div></div>';
+}
+function renderSanya(ob,fc,air,marine){
+  const box=document.getElementById("sy-list"); if(!box) return;
+  let html=[];
+  if(ob&&ob.ok){
+    const icon=emojiOf(ob.icon||"",ob.weather||"");
+    const loc=[ob.place,ob.country].filter(Boolean).join(" · ");
+    const meta=[
+      ob.temp!=null?("温度 "+t1(ob.temp)+"°C"):null,
+      ob.feelsLike!=null?("体感 "+t1(ob.feelsLike)+"°C"):null,
+      ob.humidity!=null?("湿度 "+ob.humidity+"%"):null,
+      (ob.windDir||"")+(ob.windSpeed!=null?(" "+ob.windSpeed+" km/h"):""),
+    ].filter(Boolean).join(" · ");
+    html.push(_syItem(ob.weather||"—",loc,meta,icon));
+  }
+  if(fc&&fc.ok&&(fc.days||[]).length){
+    fc.days.slice(0,3).forEach(function(p){
+      const icon=emojiOf(p.icon||"",p.weather||"");
+      const t=(p.maxTemp!=null?t1(p.maxTemp):"?")+"° / "+(p.minTemp!=null?t1(p.minTemp):"?")+"°";
+      const meta=[p.weather,t,p.pop!=null?("降水 "+p.pop+"%"):null,(p.windDir||"")+(p.windSpeed!=null?(" "+p.windSpeed+" km/h"):"")].filter(Boolean).join(" · ");
+      html.push(_syItem((p.date||"").slice(5,10),"预报",meta,icon));
+    });
+  }
+  if(air&&air.ok){
+    const aqi=air.aqi!=null?air.aqi:"—";
+    const cat=air.category||"";
+    const pols=(air.pollutants||[]).map(function(x){return (x.type||x.name||"")+" "+(x.value!=null?x.value+"µg/m³":"");}).filter(Boolean).join(" · ");
+    const meta=[air.dominant?("首要 "+air.dominant):null,pols||null].filter(Boolean).join(" · ");
+    html.push(_syItem("AQI "+aqi,cat,meta,"🍃"));
+  }
+  if(marine&&marine.ok){
+    const c=marine.current||{};
+    const meta=[
+      c.waveHeight!=null?("浪高 "+t1(c.waveHeight)+" m"):null,
+      c.swellHeight!=null?("涌浪 "+t1(c.swellHeight)+" m"):null,
+      (c.swellDir||"")+(c.swellPeriod!=null?(" "+t1(c.swellPeriod)+"s"):""),
+      c.waterTemp!=null?("水温 "+t1(c.waterTemp)+"°C"):null,
+    ].filter(Boolean).join(" · ");
+    html.push(_syItem("当前浪况",[marine.place,marine.country].filter(Boolean).join(" · "),meta,"🌊"));
+    const today=(marine.days||[])[0]||{};
+    const tides=today.tides||[];
+    if(tides.length){
+      const tmeta=tides.map(function(t){return (t.type==="High"?"高潮":"低潮")+" "+(t.time||"").slice(11,16)+(t.height!=null?(" "+t1(t.height)+"m"):"");}).join(" · ");
+      html.push(_syItem("潮汐",today.date||"今日",tmeta,"🌗"));
+    }
+  } else {
+    html.push('<div class="m-empty">'+((marine&&marine.source==="reserved")?"海洋数据未配置，预留中":"海洋浪况暂不可用")+"</div>");
+  }
+  if(!html.length){ _xwEmpty(box,"天气与海况暂不可用"); return; }
+  box.innerHTML=html.join("");
+}
+async function loadSanya(){
+  const q="?lon="+SANYA.lon+"&lat="+SANYA.lat;
+  let ob={ok:false},fc={ok:false},air={ok:false},marine={ok:false};
+  try{ const r=await fetch("/api/xw/obs"+q); if(r.ok) ob=await r.json(); }catch(e){}
+  try{ const r=await fetch("/api/xw/fc"+q); if(r.ok) fc=await r.json(); }catch(e){}
+  try{ const r=await fetch("/api/xw/air"+q); if(r.ok) air=await r.json(); }catch(e){}
+  try{ const r=await fetch("/api/marine"); if(r.ok) marine=await r.json(); }catch(e){}
+  renderSanya(ob,fc,air,marine);
+}
+loadSanya();
+setInterval(loadSanya, 15*60*1000);
 
 // AI 助手卡片：后台会话免鉴权；未登录需后台开启「前台 AI 助手卡片」开关
 async function callAI(payload){
