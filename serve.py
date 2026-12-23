@@ -3983,6 +3983,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        # IndexNow key 验证文件：keyLocation 指向的 <IN_KEY>.txt，由后端返回 key 文本，不落地文件
+        if IN_KEY and path == "/%s.txt" % IN_KEY:
+            self._send(200, IN_KEY.encode("utf-8"), "text/plain; charset=utf-8",
+                       cache="public, max-age=300")
+            return
         if path in ("/", "/index.html") or path in PAGE_ALIAS:
             target = os.path.join(BASE_DIR, PAGE_ALIAS.get(path, "index.html"))
         else:
