@@ -378,6 +378,7 @@
         <span class="hs-item" id="hs-gps" title="定位状态与城市">📍 固定<span class="hs-city" id="hs-city"></span></span>
         <span class="hs-item" id="hs-temp" title="服务器整机温度">🌡️ <span class="b" id="hs-cpu">--</span><small> °C</small></span>
         <span class="hs-item" id="hs-wtemp" title="天气实况温度">🌤️ <span class="b" id="hs-wt">--</span><small> °C</small></span>
+        <span class="hs-item" id="hs-feels" title="体感温度">🤗 <span class="b" id="hs-fl">--</span><small> °C</small></span>
       </div>
       <div class="clock"><b id="time">--:--:--</b><br><span id="date">----年--月--日</span></div>
     </div>
@@ -1233,6 +1234,7 @@ async function loadWeather(){
       el.innerHTML = '<span class="w-loc">'+(reserved?"天气源预留中，暂未接入":"天气源未配置，暂未接入")+'</span>';
       el.dataset.ok = "1";
       document.getElementById("hs-wt").textContent = "--";
+      document.getElementById("hs-fl").textContent = "--";
       renderAlerts(j.alerts);
       renderNow(null);
       renderIndices(j.indices);
@@ -1252,6 +1254,7 @@ async function loadWeather(){
       '<span class="w-pos">' + posTag + "</span>";
     el.dataset.ok = "1";
     document.getElementById("hs-wt").textContent = t1(j.temp);
+    document.getElementById("hs-fl").textContent = t1(j.feelsLike);
     renderAlerts(j.alerts);
     renderNow(j);
     renderIndices(j.indices);
