@@ -534,6 +534,15 @@ WAPI_KEY = os.environ.get("WAPI_KEY", "")
 WAPI_HOST = os.environ.get("WAPI_HOST", "https://api.weatherapi.com/v1").rstrip("/")
 WAPI_TIMEOUT = float(os.environ.get("WAPI_TIMEOUT", "10"))
 
+# ---- 预留可插拔天气源（通用接入位；默认未启用，返回空态，不向外发请求）----
+# 以后接入任意天气 API：置 WEATHER_ENABLED=1，填 WEATHER_BASE_URL / WEATHER_API_KEY，
+# 适配函数见 fetch_plugin_weather()；当前仅预留接口位，未接上游。
+WEATHER_ENABLED = os.environ.get("WEATHER_ENABLED", "0").strip() not in ("0", "", "false", "False", "FALSE")
+WEATHER_PROVIDER = os.environ.get("WEATHER_PROVIDER", "").strip()
+WEATHER_BASE_URL = os.environ.get("WEATHER_BASE_URL", "").strip().rstrip("/")
+WEATHER_API_KEY = os.environ.get("WEATHER_API_KEY", "").strip()
+WEATHER_TIMEOUT = float(os.environ.get("WEATHER_TIMEOUT", "10"))
+
 # ---- 预警英文机器翻译（Google 翻译免 key 端点；译文缓存，失败回退英文原文）----
 TRANS_ENABLED = os.environ.get("TRANS_ENABLED", "1") == "1"
 TRANS_CACHE_TTL = int(os.environ.get("TRANS_CACHE_TTL", "21600"))  # 译文缓存秒数
@@ -1079,6 +1088,30 @@ def _filter_alerts(out):
     return out
 
 
+def fetch_plugin_weather(loc):
+    """预留可插拔天气源接入位（通用 provider，不绑定和风/WeatherAPI）。
+
+    启用条件：.env 中 WEATHER_ENABLED=1 且填好 WEATHER_BASE_URL / WEATHER_API_KEY。
+    当前未接任何上游：未启用时返回空态结构（ok=False, source=reserved），不向外发请求；
+    以后接入新天气 API，在此按 WEATHER_PROVIDER 调用上游，并把报文适配成下方字段即可。
+
+    返回字段：ok/source/provider/icon/text/temp/windDir/windScale/windSpeed/
+              humidity/feelsLike/pressure/vis/cloud/dew/precip/obsTime/
+              daily/hourly/air/indices/alerts
+    """
+    if not WEATHER_ENABLED or not WEATHER_BASE_URL or not WEATHER_API_KEY:
+        return {
+            "ok": False, "source": "reserved", "provider": WEATHER_PROVIDER or None,
+            "icon": None, "text": None, "temp": None,
+            "windDir": None, "windScale": None, "windSpeed": None,
+            "humidity": None, "feelsLike": None, "pressure": None,
+            "vis": None, "cloud": None, "dew": None, "precip": None, "obsTime": None,
+            "daily": [], "hourly": [], "air": None, "indices": [], "alerts": [],
+        }
+    # TODO: 按 WEATHER_PROVIDER 实现上游请求与字段适配；预留位当前不发请求。
+    raise RuntimeError("weather provider %r not implemented" % WEATHER_PROVIDER)
+
+
 def fetch_qweather(loc):
     # 和风已停用：新天气源走 WeatherAPI；未配置新源时返回空态，空气兜底 Open-Meteo
     if not QW_KEY:
@@ -1181,7 +1214,10 @@ def get_weather(loc=None):
             _filter_alerts(out)
             return out
         try:
-            data = fetch_qweather(loc)
+            # 优先走预留可插拔天气源；未启用/空态时回退现有和风/WeatherAPI 链路
+            data = fetch_plugin_weather(loc)
+            if not data.get("ok"):
+                data = fetch_qweather(loc)
             _qw_cache[loc] = {"data": data, "ts": now}
             if len(_qw_cache) > _QW_MAX_CACHE:  # 淘汰最旧坐标
                 oldest = min(_qw_cache, key=lambda k: _qw_cache[k]["ts"])
