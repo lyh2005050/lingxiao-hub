@@ -3099,6 +3099,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def __init__(self, *args, **kwargs):
         self._req_start = time.time()
+        self._head_only = False
         super().__init__(*args, **kwargs)
 
     def log_message(self, *args):
@@ -3155,7 +3156,8 @@ class Handler(BaseHTTPRequestHandler):
         for k, v in (extra or []):
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if not self._head_only:
+            self.wfile.write(body)
         self._write_access(code, len(body))
 
     def _send_json(self, code, obj, extra=None, cache=None):
@@ -3314,6 +3316,11 @@ class Handler(BaseHTTPRequestHandler):
             "domains": dict(_dom_stat),
             "indexnow": dict(_in_last),
         }
+
+    def do_HEAD(self):
+        # HEAD 复用 GET 的路由与响应头，仅不回写响应体（供探活/边缘回源校验）
+        self._head_only = True
+        self.do_GET()
 
     def do_GET(self):
         path = urlparse(self.path).path
