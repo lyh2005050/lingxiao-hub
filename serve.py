@@ -2875,6 +2875,11 @@ IN_TRIGGER_TOKEN = os.environ.get("IN_TRIGGER_TOKEN", "")
 
 IN_URLS = [IN_SITE + p for p in ("/", "/about", "/music", "/list", "/tracks", "/jamendo")]
 
+# ===== Bing 站长后台 API（JSON 协议，可选；未配置则相关接口关闭）=====
+BING_API_KEY = os.environ.get("BING_API_KEY", "")
+BING_SITE = os.environ.get("BING_SITE", IN_SITE)
+BING_ENDPOINT = os.environ.get("BING_ENDPOINT", "https://ssl.bing.com/webmaster/api.svc/json")
+
 _in_lock = threading.Lock()
 _in_last = {"ts": 0, "ok": None, "code": None, "count": 0, "detail": ""}
 
