@@ -1252,7 +1252,9 @@ function locate(){
         lat: Number(p.coords.latitude.toFixed(2))
       };
       localStorage.setItem("dashy-pos", JSON.stringify(myPos));
+      // GPS 坐标更新后，刷新主天气及跟随位置的 Xweather 观测/预报/空气
       loadWeather();
+      loadXwOb(); loadXwFc(); loadXwAir();
     },
     () => { /* 拒绝或不可用：沿用固定坐标 */ },
     { timeout: 6000, maximumAge: 300000, enableHighAccuracy: false }
