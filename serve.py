@@ -2979,6 +2979,114 @@ def indexnow_submit():
 
 
 
+def _bing_call(method_name, params=None, payload=None, is_post=False):
+    """通用 Bing 站长 JSON API 调用。返回 ok/code/data/raw/error/detail。"""
+    if not BING_API_KEY:
+        return {"ok": False, "reason": "no-key"}
+    q = {"apikey": BING_API_KEY}
+    if params:
+        q.update(params)
+    url = "%s/%s?%s" % (BING_ENDPOINT, method_name, urllib.parse.urlencode(q))
+    data = None
+    headers = {"Accept": "application/json"}
+    if is_post:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    req = urllib.request.Request(url, data=data, method="POST" if is_post else "GET", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            code = r.status
+            raw = r.read().decode("utf-8", "ignore")
+        try:
+            body = json.loads(raw)
+        except Exception:
+            body = None
+        return {"ok": code == 200, "code": code, "data": body, "raw": raw[:200]}
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "code": e.code, "data": None, "detail": e.read(200).decode("utf-8", "ignore")[:200]}
+    except Exception as e:
+        return {"ok": False, "error": type(e).__name__, "detail": str(e)[:200]}
+
+
+def _bing_date(s):
+    """解析 Bing /Date(ms)/ 时间戳；.NET 最小日期视为未设置，返回 None。"""
+    if not s:
+        return None
+    m = re.match(r"/Date\((-?\d+)\)/", str(s))
+    if not m:
+        return None
+    ms = int(m.group(1))
+    if ms <= -62135596800000:
+        return None
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ms / 1000))
+
+
+def bing_quota():
+    r = _bing_call("GetUrlSubmissionQuota", params={"siteUrl": BING_SITE})
+    if not r.get("ok"):
+        return r
+    d = (r.get("data") or {}).get("d") or {}
+    return {"ok": True, "daily": d.get("DailyQuota"), "monthly": d.get("MonthlyQuota")}
+
+
+def bing_feeds():
+    r = _bing_call("GetFeeds", params={"siteUrl": BING_SITE})
+    if not r.get("ok"):
+        return r
+    feeds = (r.get("data") or {}).get("d") or []
+    out = []
+    for f in feeds:
+        out.append({
+            "url": f.get("Url"), "status": f.get("Status"),
+            "url_count": f.get("UrlCount"), "type": f.get("Type"),
+            "submitted": _bing_date(f.get("Submitted")),
+            "last_crawled": _bing_date(f.get("LastCrawled")),
+            "size": f.get("FileSize"),
+        })
+    return {"ok": True, "feeds": out}
+
+
+def bing_url_info():
+    out = []
+    for u in IN_URLS:
+        r = _bing_call("GetUrlInfo", params={"siteUrl": BING_SITE, "url": u})
+        if r.get("ok"):
+            d = (r.get("data") or {}).get("d") or {}
+            disc = _bing_date(d.get("DiscoveryDate"))
+            out.append({
+                "url": u, "discovery": disc,
+                "last_crawled": _bing_date(d.get("LastCrawledDate")),
+                "size": d.get("DocumentSize"), "http": d.get("HttpStatus"),
+                "found": disc is not None,
+            })
+        else:
+            out.append({"url": u, "error": r.get("detail") or r.get("error")})
+    return {"ok": True, "urls": out}
+
+
+def bing_submit_feed(feed_url):
+    r = _bing_call("SubmitFeed", payload={"siteUrl": BING_SITE, "feedUrl": feed_url}, is_post=True)
+    return {"ok": bool(r.get("ok")), "code": r.get("code"), "detail": r.get("raw") or r.get("detail")}
+
+
+_bing_ov_lock = threading.Lock()
+_bing_ov_cache = {"data": None, "ts": 0}
+BING_CACHE_TTL = 60
+
+
+def bing_overview():
+    """聚合配额 / sitemap / 逐 URL 索引状态，短缓存避免频繁打 Bing。"""
+    now = time.time()
+    with _bing_ov_lock:
+        if _bing_ov_cache["data"] and now - _bing_ov_cache["ts"] < BING_CACHE_TTL:
+            return _bing_ov_cache["data"]
+    res = {"quota": bing_quota(), "feeds": bing_feeds(), "urls": bing_url_info()}
+    with _bing_ov_lock:
+        _bing_ov_cache["data"] = res
+        _bing_ov_cache["ts"] = now
+    return res
+
+
 def bing_submit():
     """经 Bing 站长后台 JSON API 批量提交本站 URL。200 视为受理；未配置 key 则降级关闭。"""
     if not BING_API_KEY:
@@ -4267,6 +4375,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200 if res.get("ok") else 502, res)
             return
 
+        if path == "/api/admin/bing/overview":
+            self._send_json(200, bing_overview())
+            return
+
+        if path == "/api/admin/bing/submit-feed":
+            data = self._read_json() or {}
+            feed_url = str(data.get("feedUrl") or (BING_SITE + "/sitemap.xml"))
+            res = bing_submit_feed(feed_url)
+            _admin_log("bing-feed", "ip=%s ok=%s url=%s" % (self._client_ip(), res.get("ok"), feed_url))
+            self._send_json(200 if res.get("ok") else 502, res)
+            return
+
         if path == "/api/admin/prewarm":
             data = self._read_json()
             if data is not None and "enabled" in data:
@@ -4532,9 +4652,14 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
     <div class="msg" id="in-msg"></div>
   </div>
   <div class="card">
-    <b>必应站长后台批量提交（Bing）</b>
-    <div class="bar"><button class="ghost" id="btn-bing">立即提交</button></div>
+    <b>必应站长后台（Bing）</b>
+    <div class="bar">
+      <button class="ghost" id="btn-bing">提交 URL</button>
+      <button class="ghost" id="btn-bing-feed">提交 Sitemap</button>
+      <button class="ghost" id="btn-bing-refresh">刷新概览</button>
+    </div>
     <div class="msg" id="bing-msg"></div>
+    <div id="bing-overview" class="note" style="margin-top:10px"></div>
   </div>
   <div class="card">
     <b>🔥 上游缓存预热</b>
@@ -4987,6 +5112,46 @@ async function submitBing(ev){
 }
 document.getElementById("btn-bing").onclick=submitBing;
 
+async function loadBingOverview(){
+  const box=document.getElementById("bing-overview"); if(!box) return;
+  box.innerHTML="加载中…";
+  try{
+    const {data}=await apiFetch("/api/admin/bing/overview",{method:"POST"});
+    const q=data.quota||{}, fd=data.feeds||{}, ul=(data.urls||{}).urls||[];
+    let html="";
+    if(q.ok===false){ html+="配额："+esc(q.detail||q.error||"取不到")+"<br>"; }
+    else{ html+="配额：今日剩 "+(q.daily??"--")+" · 本月剩 "+(q.monthly??"--")+"<br>"; }
+    if(fd.ok===false){ html+="Sitemap："+esc(fd.detail||"取不到")+"<br>"; }
+    else if((fd.feeds||[]).length){
+      fd.feeds.forEach(f=>{
+        html+="Sitemap："+esc(f.url)+" · "+esc(f.status||"")+" · "+(f.url_count??0)+" 页 · 抓取 "+(f.last_crawled||"未抓取")+"<br>";
+      });
+    } else { html+="Sitemap：暂无<br>"; }
+    if(ul.length){
+      html+='<table style="margin-top:8px"><tr><th>URL</th><th>发现</th><th>最后抓取</th><th>大小</th></tr>';
+      ul.forEach(u=>{
+        const short=u.url.replace(location.origin,"")||u.url;
+        html+='<tr><td>'+esc(short)+'</td><td>'+(u.discovery?esc(u.discovery):'未发现')+'</td><td>'+(u.last_crawled?esc(u.last_crawled):'—')+'</td><td>'+(u.size?u.size+' B':'—')+'</td></tr>';
+      });
+      html+="</table>";
+    }
+    box.innerHTML=html||"暂无数据";
+  }catch(e){ box.innerHTML="概览加载失败："+esc(e.message||""); }
+}
+
+async function submitBingFeed(ev){
+  const el=document.getElementById("bing-msg"); const restore=busy(ev&&ev.currentTarget,"提交中…");
+  el.textContent="提交中…";
+  try{
+    const {data}=await apiFetch("/api/admin/bing/submit-feed",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    el.textContent=data&&data.ok?("Sitemap 已提交"):("提交失败："+((data&&(data.detail||data.error))||""));
+    if(data&&data.ok) loadBingOverview();
+  }catch(e){el.textContent="提交失败："+(e.message||"");}
+  restore();
+}
+document.getElementById("btn-bing-feed").onclick=submitBingFeed;
+document.getElementById("btn-bing-refresh").onclick=loadBingOverview;
+
 async function loadLogs(){
   try{
     const {data}=await apiFetch("/api/admin/logs");
@@ -5157,7 +5322,7 @@ async function init(){
   applyAdminTheme(SITE.theme);
   fillThemeSelect();
   renderLinks(); fillAppearance();
-  loadMt(); loadStats(); loadLogs(); loadAccessLog(); loadPrewarm(); loadHostAdmin(); loadThermalAdmin();
+  loadMt(); loadStats(); loadLogs(); loadAccessLog(); loadPrewarm(); loadHostAdmin(); loadThermalAdmin(); loadBingOverview();
   loadAiStatus();
   loadAiConfig();
 }
