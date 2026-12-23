@@ -3211,8 +3211,10 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         if cache is None:
             ttl = _EDGE_CACHE.get(urlparse(self.path).path)
-            # 仅 200 且在白名单内才允许边缘共享缓存；浏览器不缓存（max-age=0）
-            cache = ("public, s-maxage=%d, max-age=0" % ttl) if (code == 200 and ttl) else "no-store"
+            # 仅 200、业务成功（ok 不为 False）且在白名单内才允许边缘共享缓存；
+            # 业务失败/空态响应一律 no-store，避免失败空态被边缘缓存放大
+            biz_ok = not (isinstance(obj, dict) and obj.get("ok") is False)
+            cache = ("public, s-maxage=%d, max-age=0" % ttl) if (code == 200 and ttl and biz_ok) else "no-store"
         self._send(code, body, "application/json; charset=utf-8", extra=extra, cache=cache)
 
     def _handle_site_events(self):
