@@ -3239,6 +3239,87 @@ PAGE_ALIAS = {
     "/jamendo": "index.html",
 }
 
+# 各路由独立 SEO 元信息：让同一 SPA 在不同路径下输出可被搜索引擎区分的标题、描述与导读正文。
+# 导读块视觉上移出屏幕（非 display:none），对爬虫与读屏可读，不改变现有前端交互。
+SEO_META = {
+    "/": {
+        "title": "凌霄中枢 · 个人导航与信息聚合面板",
+        "description": "凌霄中枢是个人自用导航面板，汇总无线电/SDR、服务器运维、安全漏洞等常用入口，并接入本地天气、地震、短波与 Jamendo 独立音乐展示。",
+        "heading": "凌霄中枢 · 个人导航与信息聚合面板",
+        "intro": [
+            "本站为个人自用的静态导航与信息聚合首页，按分组整理无线电、SDR、服务器运维与网络安全等常用网站入口。",
+            "首页同时汇总节点状态、服务器温度与整机负载、短波传播指数、天气与空气质量、最新地震、一言与独立音乐等实时卡片。",
+        ],
+    },
+    "/about": {
+        "title": "关于本站 · 凌霄中枢",
+        "description": "了解凌霄中枢的定位、技术栈、音乐授权方式与开源协议：个人自用静态导航，Python 标准库零依赖后端加原生静态页面，Apache 2.0 开源。",
+        "heading": "关于本站",
+        "intro": [
+            "「凌霄中枢」是个人自用的静态导航与聚合面板，汇总无线电/SDR、服务器运维、安全漏洞等常用入口，并接入本地天气与独立音乐展示。",
+            "音乐曲目来自 Jamendo 独立音乐人，按 Creative Commons 授权在线播放；本站不存储音频文件，音频流由 Jamendo 提供。",
+            "技术栈为 Python 标准库零依赖后端加原生静态页面，源代码以 Apache License 2.0 授权，可商用、修改与再分发。",
+        ],
+    },
+    "/list": {
+        "title": "导航书签列表 · 凌霄中枢",
+        "description": "按分组整理的常用网站入口清单，涵盖无线电/SDR、服务器运维、网络安全、工具资源等分类，便于快速直达收藏的导航站点。",
+        "heading": "导航书签列表",
+        "intro": [
+            "本页列出按分组整理的全部收藏书签，包括无线电与 SDR 资源、服务器运维工具、网络安全站点及其他常用在线入口。",
+            "书签分组与链接在维护后台中管理，页面支持关键词检索，可按名称、描述或网址过滤。",
+        ],
+    },
+    "/music": {
+        "title": "独立音乐 · Jamendo · 凌霄中枢",
+        "description": "Jamendo 独立音乐人作品在线收听板块，曲目按 Creative Commons 授权提供播放与下载，本站不存储音频文件。",
+        "heading": "独立音乐 · Jamendo",
+        "intro": [
+            "本板块汇集 Jamendo 平台上的独立音乐人作品，可在线试听；音频流由 Jamendo 提供，本站不保存任何音频文件。",
+            "曲目遵循 Creative Commons 授权协议，使用时请遵守对应条款（NC 不可商用，ND 不可改编）。",
+        ],
+    },
+    "/tracks": {
+        "title": "音乐曲目列表 · 凌霄中枢",
+        "description": "Jamendo 可在线播放的独立音乐曲目清单，展示作品名称、作者与授权信息，便于浏览与收听。",
+        "heading": "音乐曲目列表",
+        "intro": [
+            "本页展示 Jamendo 独立音乐曲目清单，包含作品与作者信息，可点击进入试听或跳转 Jamendo 来源页面。",
+            "所有音乐均为 Creative Commons 授权作品，版权归对应独立音乐人所有。",
+        ],
+    },
+    "/jamendo": {
+        "title": "Jamendo 音乐人 · 凌霄中枢",
+        "description": "Jamendo 独立音乐人作品来源与授权说明，介绍音乐内容的提供方、许可方式及使用边界。",
+        "heading": "Jamendo 音乐人",
+        "intro": [
+            "本站音乐内容来源于 Jamendo 独立音乐平台，由入驻的独立音乐人自行发布作品。",
+            "使用授权以各作品在 Jamendo 上标注的 Creative Commons 协议为准，商用或改编前请核对具体条款。",
+        ],
+    },
+}
+
+
+def _apply_seo(path, html):
+    """按路径为首页 HTML 注入独立 title / description / 导读块；非映射路径原样返回。"""
+    if path == "/index.html":
+        path = "/"
+    meta = SEO_META.get(path)
+    if not meta:
+        return html
+    html = re.sub(r"<title>[^<]*</title>",
+                  "<title>%s</title>" % meta["title"], html, count=1)
+    html = re.sub(r'(<meta name="description" content=")[^"]*(")',
+                  lambda m: m.group(1) + meta["description"] + m.group(2), html, count=1)
+    paras = "".join("<p>%s</p>" % p for p in meta["intro"])
+    block = (
+        '<div class="seo-intro" aria-hidden="false" style="position:absolute;width:1px;height:1px;'
+        'overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;">'
+        '<h2>%s</h2>%s</div>' % (meta["heading"], paras)
+    )
+    html = html.replace("<body>", "<body>\n" + block, 1)
+    return html
+
 
 
 def _probe_one(url):
@@ -3933,6 +4014,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with open(target, "rb") as f:
                 body = f.read()
+            if ctype.startswith("text/html") and (path in SEO_META or path == "/index.html"):
+                body = _apply_seo(path, body.decode("utf-8")).encode("utf-8")
             self._send(200, body, ctype, cache=cache)
         except OSError:
             self._send(500, b"read error", "text/plain; charset=utf-8")
