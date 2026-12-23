@@ -466,6 +466,24 @@
     </div>
   </section>
 
+  <section id="swfreq" class="music open">
+    <div class="m-head" onclick="this.parentNode.classList.toggle('open')">
+      <span class="m-icon">📡</span>
+      <h2 class="m-title">短波频率表 · 广播时段</h2>
+      <span class="m-count" id="swf-count"></span>
+      <span class="arrow">▾</span>
+    </div>
+    <div class="m-body">
+      <div class="sp-sub">标准频率 / 时间信标（24 小时连续）</div>
+      <div class="m-list" id="swf-beacons"></div>
+      <div class="sp-sub">短波广播频段划分</div>
+      <div class="m-list" id="swf-bands"></div>
+      <div class="sp-sub">收听时段规律</div>
+      <div class="m-list" id="swf-notes"></div>
+      <div class="m-src">频率与时段为波段划分和标准频率参考；具体电台的频率与播出时段按春秋季节目时刻表调整，以电台官方最新时刻表为准。</div>
+    </div>
+  </section>
+
   <section id="dom" class="dm open">
     <div class="dm-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="dm-icon">🔐</span>
@@ -741,7 +759,7 @@ const FALLBACK_SECTIONS = [
 // ====== 配置结束 ======
 
 let SECTIONS = JSON.parse(JSON.stringify(FALLBACK_SECTIONS));
-let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,typhoon:true,globalCyclone:true,xwOb:true,xwFc:true,xwAir:true,xwLt:true,sanya:true,ai:false},groups:[]};
+let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,typhoon:true,globalCyclone:true,xwOb:true,xwFc:true,xwAir:true,xwLt:true,sanya:true,swfreq:true,ai:false},groups:[]};
 
 // ====== 主题配色库（200+ 浅/深色系，按色相生成；粉色细分多款）======
 const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
@@ -903,6 +921,7 @@ function applySite(conf){
   const xa = document.getElementById("xw-air"); if(xa) xa.style.display = mods.xwAir === false ? "none" : "";
   const xl = document.getElementById("xw-lt"); if(xl) xl.style.display = mods.xwLt === false ? "none" : "";
   const sy = document.getElementById("sanya"); if(sy) sy.style.display = mods.sanya === false ? "none" : "";
+  const swf = document.getElementById("swfreq"); if(swf) swf.style.display = mods.swfreq === false ? "none" : "";
   const ai = document.getElementById("ai"); if(ai) ai.style.display = mods.ai === false ? "none" : "";
   const tb = document.getElementById("translate-btn");
   if(tb) tb.style.display = mods.translate === true ? "block" : "none";
@@ -2083,6 +2102,35 @@ async function loadKiwi(){
 loadProp(); loadKiwi();
 setInterval(loadProp, 5*60*1000);
 setInterval(loadKiwi, 90*1000);
+
+// ====== 短波频率表 / 广播时段 ======
+function renderSwfreq(d){
+  const bc=document.getElementById("swf-beacons");
+  const bd=document.getElementById("swf-bands");
+  const nt=document.getElementById("swf-notes");
+  if(!bc||!bd||!nt) return;
+  d=d||{};
+  const beacons=d.beacons||[], bands=d.bands||[], notes=d.notes||[];
+  bc.innerHTML=beacons.map(function(b){
+    return '<div class="ty-item"><div class="ty-row"><span class="ty-name">'+esc(b.call||"")+'</span><span class="ty-type">'+esc(b.freq||"")+'</span></div>'+
+      '<div class="ty-meta">'+esc((b.location||"")+(b.voice?" · "+b.voice:"")+(b.schedule?" · "+b.schedule:""))+'</div></div>';
+  }).join("")||'<div class="m-empty">暂无信标频率</div>';
+  bd.innerHTML=bands.map(function(x){
+    return '<div class="ty-item"><div class="ty-row"><span class="ty-name">'+esc(x.band||"")+'</span><span class="ty-type">'+esc(x.range||"")+'</span></div>'+
+      '<div class="ty-meta">'+esc(x.use||"")+'</div></div>';
+  }).join("")||'<div class="m-empty">暂无频段表</div>';
+  nt.innerHTML=notes.map(function(n){return '<div class="ty-item"><div class="ty-meta">'+esc(n)+'</div></div>';}).join("")||'<div class="m-empty">暂无收听提示</div>';
+  const c=document.getElementById("swf-count"); if(c) c.textContent=beacons.length+bands.length;
+}
+async function loadSwfreq(){
+  try{
+    const r=await fetch("/api/swfreq");
+    if(!r.ok) throw new Error("http "+r.status);
+    renderSwfreq(await r.json());
+  }catch(e){ renderSwfreq({beacons:[],bands:[],notes:[]}); }
+}
+loadSwfreq();
+setInterval(loadSwfreq, 10*60*1000);
 
 // ====== 域名与证书到期 ======
 function dmBadge(label, days, warnAt, badAt){

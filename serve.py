@@ -62,6 +62,7 @@ _EDGE_CACHE = {
     "/api/xw/air": 600,
     "/api/xw/lightning": 120,
     "/api/marine": 300,
+    "/api/swfreq": 300,
 }
 
 # 后台登录会话（内存态，进程重启即失效，需重新登录）
@@ -88,7 +89,7 @@ _PUBLIC_EXT = {
 _SENSITIVE_BASENAMES = {
     ".env", ".gitignore", ".dockerignore",
     "admin.json", "site.json", "maintain.json",
-    "nodes.json", "kiwi.json", "domains.json",
+    "nodes.json", "kiwi.json", "domains.json", "swfreq.json",
     "access.log", "admin.log",
     "host_metrics.json",
 }
@@ -371,7 +372,7 @@ def _default_site():
                      "nodes": True, "propagation": True, "domains": True, "thermal": True,
                      "host": True, "hitokoto": True, "geo": True, "typhoon": True,
                      "globalCyclone": True, "xwOb": True, "xwFc": True, "xwAir": True,
-                     "xwLt": True, "sanya": True, "translate": False, "ai": False},
+                     "xwLt": True, "sanya": True, "swfreq": True, "translate": False, "ai": False},
         "groups": [
             {"id": "g1", "icon": "📡", "title": "无线电 / SDR", "links": [
                 {"id": "l1", "icon": "📡", "name": "just Jakob WebSDR", "url": "https://sdr2.justjakob.de/", "desc": "德国公开短波接收", "hidden": False, "pinned": False},
@@ -421,7 +422,7 @@ def _load_site():
             if isinstance(mods, dict):
                 for k in ("weather", "music", "radio", "access", "earthquake", "nodes",
                       "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon",
-                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt", "sanya", "ai"):
+                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt", "sanya", "swfreq", "ai"):
                     site["modules"][k] = bool(mods.get(k, k != "ai"))
                 site["modules"]["translate"] = bool(mods.get("translate", False))
             if isinstance(data.get("groups"), list):
@@ -483,7 +484,7 @@ def _clean_site(data):
     if isinstance(mods, dict):
         for k in ("weather", "music", "radio", "access", "earthquake", "nodes",
                       "propagation", "domains", "thermal", "host", "hitokoto", "geo", "typhoon",
-                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt", "sanya", "ai"):
+                      "globalCyclone", "xwOb", "xwFc", "xwAir", "xwLt", "sanya", "swfreq", "ai"):
             out["modules"][k] = bool(mods.get(k, k != "ai"))
         out["modules"]["translate"] = bool(mods.get("translate", False))
     groups = []
@@ -645,6 +646,14 @@ KIWI_DEFAULT = [
     {"name": "K1RA 弗吉尼亚", "host": "kiwisdr.k1ra.us", "port": 8073},
     {"name": "BH4DTS 南京", "host": "sdr.bh4dts.site", "port": 8073},
 ]
+
+# ---- 短波频率表 / 广播时段（本地静态清单，免 key）----
+SWFREQ_FILE = os.environ.get("SWFREQ_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "swfreq.json"))
+SWFREQ_CACHE_TTL = int(os.environ.get("SWFREQ_CACHE_TTL", "300"))
+
+_swf_lock = threading.Lock()
+_swf_cache = {"data": None, "ts": 0}
+_swf_stat = {"calls": 0, "ok": 0, "fail": 0, "last_err": None, "last_err_time": None}
 
 # ---- 域名与证书到期（RDAP 查域名 + TLS 握手取证书，免 key）----
 DOMAINS_FILE = os.environ.get("DOMAINS_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "domains.json"))
@@ -2388,6 +2397,52 @@ def _dom_check_all(items):
     return results
 
 
+# ---- 短波频率表 / 广播时段：读取本地静态清单，文件损坏时回落空表 ----
+SWFREQ_DEFAULT = {"beacons": [], "bands": [], "notes": []}
+
+
+def _load_swfreq():
+    try:
+        with open(SWFREQ_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        beacons = data.get("beacons") if isinstance(data, dict) else None
+        bands = data.get("bands") if isinstance(data, dict) else None
+        notes = data.get("notes") if isinstance(data, dict) else None
+        if not isinstance(beacons, list) or not isinstance(bands, list):
+            raise ValueError("swfreq bad format")
+        return {"beacons": beacons, "bands": bands, "notes": notes or []}
+    except Exception:
+        return dict(SWFREQ_DEFAULT)
+
+
+def get_swfreq():
+    """本地静态清单，5 分钟缓存；读取失败返回上次成功数据或空表。"""
+    now = time.time()
+    with _swf_lock:
+        ent = _swf_cache
+        if ent["data"] and now - ent["ts"] < SWFREQ_CACHE_TTL:
+            out = dict(ent["data"])
+            out["source"] = "cache"
+            return out
+        _swf_stat["calls"] += 1
+        try:
+            data = _load_swfreq()
+            ent["data"], ent["ts"] = data, now
+            _swf_stat["ok"] += 1
+            _swf_stat["last_err"] = None
+            out = dict(data)
+            out["source"] = "local"
+            return out
+        except Exception as e:
+            _swf_stat["fail"] += 1
+            _swf_stat["last_err"] = type(e).__name__ + ": " + str(e)[:100]
+            if ent["data"]:
+                out = dict(ent["data"])
+                out["source"] = "fallback"
+                return out
+            return {"ok": False, "beacons": [], "bands": [], "notes": [], "source": "error"}
+
+
 def get_domains():
     """域名与证书到期，6 小时缓存（这类信息本来就变得很慢）。"""
     now = time.time()
@@ -3723,6 +3778,16 @@ class Handler(BaseHTTPRequestHandler):
             with _kiwi_lock:
                 self._send_json(200, dict(_kiwi_stat))
             return
+        if path == "/api/swfreq":
+            try:
+                self._send_json(200, get_swfreq())
+            except Exception:
+                self._send_json(502, {"ok": False, "beacons": [], "bands": [], "notes": []})
+            return
+        if path == "/api/swfreq/stats":
+            with _swf_lock:
+                self._send_json(200, dict(_swf_stat))
+            return
         if path == "/api/domains":
             try:
                 self._send_json(200, get_domains())
@@ -4274,6 +4339,7 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
       <label class="chk"><input type="checkbox" id="ap-mod-xwair"> Xweather 空气</label>
       <label class="chk"><input type="checkbox" id="ap-mod-xwlt"> 全球雷电</label>
       <label class="chk"><input type="checkbox" id="ap-mod-sanya"> 三亚天气海况</label>
+      <label class="chk"><input type="checkbox" id="ap-mod-swfreq"> 短波频率表</label>
       <label class="chk"><input type="checkbox" id="ap-mod-translate"> 站内翻译（中英互译）</label>
       <label class="chk"><input type="checkbox" id="ap-mod-ai"> 前台 AI 助手卡片</label>
     </label>
@@ -4584,6 +4650,7 @@ function fillAppearance(){
   document.getElementById("ap-mod-xwair").checked=SITE.modules.xwAir!==false;
   document.getElementById("ap-mod-xwlt").checked=SITE.modules.xwLt!==false;
   document.getElementById("ap-mod-sanya").checked=SITE.modules.sanya!==false;
+  document.getElementById("ap-mod-swfreq").checked=SITE.modules.swfreq!==false;
   document.getElementById("ap-mod-translate").checked=!!SITE.modules.translate;
   document.getElementById("ap-mod-ai").checked=!!SITE.modules.ai;
 }
@@ -4594,7 +4661,7 @@ async function saveAppearance(ev){
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
   SITE.theme=document.getElementById("ap-theme").value;
-  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,radio:document.getElementById("ap-mod-radio").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,typhoon:document.getElementById("ap-mod-typhoon").checked,globalCyclone:document.getElementById("ap-mod-globalcyclone").checked,xwOb:document.getElementById("ap-mod-xwob").checked,xwFc:document.getElementById("ap-mod-xwfc").checked,xwAir:document.getElementById("ap-mod-xwair").checked,xwLt:document.getElementById("ap-mod-xwlt").checked,sanya:document.getElementById("ap-mod-sanya").checked,translate:document.getElementById("ap-mod-translate").checked,ai:document.getElementById("ap-mod-ai").checked};
+  SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,radio:document.getElementById("ap-mod-radio").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,typhoon:document.getElementById("ap-mod-typhoon").checked,globalCyclone:document.getElementById("ap-mod-globalcyclone").checked,xwOb:document.getElementById("ap-mod-xwob").checked,xwFc:document.getElementById("ap-mod-xwfc").checked,xwAir:document.getElementById("ap-mod-xwair").checked,xwLt:document.getElementById("ap-mod-xwlt").checked,sanya:document.getElementById("ap-mod-sanya").checked,swfreq:document.getElementById("ap-mod-swfreq").checked,translate:document.getElementById("ap-mod-translate").checked,ai:document.getElementById("ap-mod-ai").checked};
   try{
     const {data}=await apiFetch("/api/admin/site",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(SITE)});
     if(data&&data.ok){SITE=data.site;applyAdminTheme(SITE.theme);msg("外观已保存");}else msg("保存失败："+((data&&data.error)||""));
