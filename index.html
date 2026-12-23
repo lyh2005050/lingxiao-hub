@@ -1012,6 +1012,7 @@ tick(); setInterval(tick, 1000);
 const GEO = { name: "呼和浩特" };
 let myPos = null;  // {lon,lat} 浏览器 GPS 坐标；null 时用后端固定坐标
 let headCity = ""; // IP 归属地城市（未定位兜底）
+let weatherReady = false; // 天气源已接入并返回实况；false 时定位项占位 --
 try {
   const saved = JSON.parse(localStorage.getItem("dashy-pos") || "null");
   if (saved && saved.lon != null && saved.lat != null) myPos = saved;
@@ -1213,6 +1214,7 @@ function emojiOf(icon, text){
 function renderHeadGps(){
   const tag = document.getElementById("hs-gps");
   if(!tag) return;
+  if(!weatherReady){ tag.innerHTML = "📍 --"; return; }
   const label = myPos ? "GPS" : "固定";
   const city = myPos ? "当前位置" : (headCity || GEO.name);
   tag.innerHTML = "📍 " + label + '<span class="hs-city"> · ' + esc(city) + "</span>";
@@ -1233,8 +1235,10 @@ async function loadWeather(){
     if(!hasNow){
       el.innerHTML = '<span class="w-loc">'+(reserved?"天气源预留中，暂未接入":"天气源未配置，暂未接入")+'</span>';
       el.dataset.ok = "1";
+      weatherReady = false;
       document.getElementById("hs-wt").textContent = "--";
       document.getElementById("hs-fl").textContent = "--";
+      renderHeadGps();
       renderAlerts(j.alerts);
       renderNow(null);
       renderIndices(j.indices);
@@ -1253,8 +1257,10 @@ async function loadWeather(){
       "% · " + (j.windDir || "") + (j.windScale || "") + "级</span>" +
       '<span class="w-pos">' + posTag + "</span>";
     el.dataset.ok = "1";
+    weatherReady = true;
     document.getElementById("hs-wt").textContent = t1(j.temp);
     document.getElementById("hs-fl").textContent = t1(j.feelsLike);
+    renderHeadGps();
     renderAlerts(j.alerts);
     renderNow(j);
     renderIndices(j.indices);
@@ -1262,7 +1268,11 @@ async function loadWeather(){
     renderHourly(j.hourly);
     renderForecast(j.daily);
   }catch(e){
-    if(el.dataset.ok !== "1") el.innerHTML = '<span class="w-loc">天气暂不可用</span>';
+    if(el.dataset.ok !== "1"){
+      el.innerHTML = '<span class="w-loc">天气暂不可用</span>';
+      weatherReady = false;
+      renderHeadGps();
+    }
   }
 }
 // 浏览器 GPS 定位；拒绝/失败则保留后端固定坐标兜底，不打断天气显示
