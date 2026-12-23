@@ -2112,8 +2112,12 @@ function renderSwfreq(d){
   d=d||{};
   const beacons=d.beacons||[], bands=d.bands||[], notes=d.notes||[];
   bc.innerHTML=beacons.map(function(b){
-    return '<div class="ty-item"><div class="ty-row"><span class="ty-name">'+esc(b.call||"")+'</span><span class="ty-type">'+esc(b.freq||"")+'</span></div>'+
-      '<div class="ty-meta">'+esc((b.location||"")+(b.voice?" · "+b.voice:"")+(b.schedule?" · "+b.schedule:""))+'</div></div>';
+    const stopped=b.status==="stopped";
+    const badge=stopped?'<span class="ty-type">已停播</span>':'';
+    const rowStyle=stopped?' style="opacity:.55"':'';
+    const meta=(b.location||"")+(b.voice?" · "+b.voice:"")+(b.schedule?" · "+b.schedule:"");
+    return '<div class="ty-item"'+rowStyle+'><div class="ty-row"><span class="ty-name">'+esc(b.call||"")+'</span>'+badge+'<span class="ty-type">'+esc(b.freq||"")+'</span></div>'+
+      '<div class="ty-meta">'+esc(meta)+'</div></div>';
   }).join("")||'<div class="m-empty">暂无信标频率</div>';
   bd.innerHTML=bands.map(function(x){
     return '<div class="ty-item"><div class="ty-row"><span class="ty-name">'+esc(x.band||"")+'</span><span class="ty-type">'+esc(x.range||"")+'</span></div>'+
