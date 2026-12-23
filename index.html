@@ -43,6 +43,13 @@
     line-height:1.6;min-height:100%;padding:18px 18px 64px;}
   .wrap{max-width:1180px;margin:0 auto;}
 
+  /* ===== 侧边模块横向多列网格：宽屏并排，窄屏自动回落单列 ===== */
+  .mod-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:16px;margin-top:8px;align-items:start;}
+  .mod-grid > section{margin-bottom:0;}
+  @media (max-width:760px){
+    .mod-grid{grid-template-columns:1fr;gap:14px;}
+  }
+
   /* ===== 顶部 ===== */
   header.top{position:sticky;top:0;z-index:10;background:var(--bg);
     padding:14px 0 12px;border-bottom:1px solid var(--line);margin-bottom:24px;}
@@ -395,6 +402,7 @@
 
   <div class="empty" id="empty">没有匹配的链接</div>
 
+  <div class="mod-grid">
   <section id="nodes" class="nd open">
     <div class="nd-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="nd-icon">🖥️</span>
@@ -640,6 +648,7 @@
       </div>
     </div>
   </section>
+  </div><!-- /.mod-grid -->
 
   <footer class="foot">
     链接分组在「🛠️ 维护后台 · 链接管理」中维护；天气数据由本机后端代理获取。
