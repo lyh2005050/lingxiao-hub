@@ -43,12 +43,9 @@
     line-height:1.6;min-height:100%;padding:18px 18px 64px;}
   .wrap{max-width:1180px;margin:0 auto;}
 
-  /* ===== 侧边模块横向多列网格：宽屏并排，窄屏自动回落单列 ===== */
-  .mod-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:16px;margin-top:8px;align-items:start;}
-  .mod-grid > section{margin-bottom:0;}
-  @media (max-width:760px){
-    .mod-grid{grid-template-columns:1fr;gap:14px;}
-  }
+  /* ===== 侧边模块：纵向单列堆叠 ===== */
+  .mod-grid{margin-top:8px;}
+  .mod-grid > section{margin-bottom:22px;}
 
   /* ===== 顶部 ===== */
   header.top{position:sticky;top:0;z-index:10;background:var(--bg);
@@ -83,7 +80,7 @@
   .group-head .g-count{color:var(--sub);font-size:12px;}
   .group-head .arrow{margin-left:auto;color:var(--sub);transition:transform .2s;}
   section.group.collapsed .arrow{transform:rotate(-90deg);}
-  .group-body{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;margin-top:14px;}
+  .group-body{display:flex;flex-direction:column;gap:14px;margin-top:14px;}
   section.group.collapsed .group-body{display:none;}
 
   /* ===== 链接卡片 ===== */
@@ -331,7 +328,7 @@
   .nd.open .nd-head .arrow{transform:rotate(-90deg);}
   .nd-body{display:none;border-top:1px solid var(--line);padding:10px 12px;}
   .nd.open .nd-body{display:block;}
-  .nd-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;}
+  .nd-list{display:flex;flex-direction:column;gap:8px;}
   .nd-item{display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:10px;background:var(--panel2);}
   .nd-dot{flex:none;width:8px;height:8px;border-radius:50%;background:#9aa5ad;}
   .nd-dot.on{background:#2fb36a;box-shadow:0 0 0 3px rgba(47,179,106,.16);}
@@ -350,7 +347,7 @@
   }
 
   @media (max-width:520px){
-    .group-body{grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:12px;}
+    .group-body{gap:12px;}
     a.card{padding:14px;gap:11px;}
     a.card .c-icon{width:40px;height:40px;font-size:21px;}
     a.card .c-name{font-size:15.5px;}
