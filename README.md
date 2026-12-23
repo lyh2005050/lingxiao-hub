@@ -157,6 +157,9 @@ EOF
 sudo systemctl daemon-reload
 sudo systemctl enable --now dashy
 curl -I http://127.0.0.1/
+
+# 看门狗：每分钟探活后端，连续 3 次失败自动重启 dashy，事件写入 watchdog-check.log
+( crontab -l; echo '* * * * * /opt/dashy/watchdog-check.sh >> /opt/dashy/watchdog-check.log 2>&1' ) | crontab -
 ```
 
 `systemd/dashy.service` 里已经接好 `EnvironmentFile=-/opt/dashy/.env`，
