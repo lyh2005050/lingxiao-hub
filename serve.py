@@ -1209,15 +1209,20 @@ def get_weather(loc=None):
         ent = _qw_cache.get(loc)
         if ent and now - ent["ts"] < QW_CACHE_TTL:
             out = dict(ent["data"])
-            out["source"] = "cache"
+            if out.get("source") != "reserved":
+                out["source"] = "cache"
             out["loc"] = loc
             _filter_alerts(out)
             return out
         try:
             # 优先走预留可插拔天气源；未启用/空态时回退现有和风/WeatherAPI 链路
-            data = fetch_plugin_weather(loc)
-            if not data.get("ok"):
+            plug = fetch_plugin_weather(loc)
+            if plug.get("ok"):
+                data = plug
+            else:
                 data = fetch_qweather(loc)
+                if plug.get("source") == "reserved":
+                    data["source"] = "reserved"
             _qw_cache[loc] = {"data": data, "ts": now}
             if len(_qw_cache) > _QW_MAX_CACHE:  # 淘汰最旧坐标
                 oldest = min(_qw_cache, key=lambda k: _qw_cache[k]["ts"])
@@ -1226,7 +1231,7 @@ def get_weather(loc=None):
             _qw_stat["ok"] += 1
             _qw_stat["last_err"] = None
             out = dict(data)
-            out["source"] = "live"
+            out["source"] = "reserved" if data.get("source") == "reserved" else "live"
             out["loc"] = loc
             _filter_alerts(out)
             return out

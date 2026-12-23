@@ -1208,10 +1208,11 @@ async function loadWeather(){
     const r = await fetch("/api/weather" + weatherQuery());
     if(!r.ok) throw new Error("http " + r.status);
     const j = await r.json();
-    if(!j.ok) throw new Error("upstream");
+    const reserved = j.source === "reserved";
+    if(!j.ok && !reserved) throw new Error("upstream");
     const hasNow = j.temp!=null && j.temp!=="";
     if(!hasNow){
-      el.innerHTML = '<span class="w-loc">天气源未配置，暂未接入</span>';
+      el.innerHTML = '<span class="w-loc">'+(reserved?"天气源预留中，暂未接入":"天气源未配置，暂未接入")+'</span>';
       el.dataset.ok = "1";
       renderAlerts(j.alerts);
       renderNow(null);
