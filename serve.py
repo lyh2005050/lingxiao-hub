@@ -1707,6 +1707,8 @@ def get_earthquakes():
             _eq_stat["last_err_time"] = _now_bj().strftime("%Y-%m-%d %H:%M:%S")
             if ent["data"]:
                 return {"ok": True, "source": "fallback", "events": ent["data"]}
+            if _eq_hist_events:
+                return {"ok": True, "source": "history", "events": list(_eq_hist_events)[:EQ_LIMIT]}
             return {"ok": False, "error": "地震目录暂不可用", "events": []}
 
 
@@ -1724,6 +1726,10 @@ def _eq_history_load():
         _eq_hist_events, _eq_hist_ids = [], set()
     except Exception:
         _eq_hist_events, _eq_hist_ids = [], set()
+    # 历史目录同时作为当前缓存的兜底初始值：重启后上游若抖动，仍可展示历史而非空态
+    if not _eq_cache["data"] and _eq_hist_events:
+        _eq_cache["data"] = list(_eq_hist_events)[:EQ_LIMIT]
+        _eq_cache["ts"] = time.time()
 
 
 def _eq_history_persist():
