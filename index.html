@@ -65,6 +65,10 @@
   .admin-link{flex:none;color:var(--acc);font-size:11px;text-decoration:none;white-space:nowrap;
     border:1px solid var(--acc);border-radius:8px;padding:3px 9px;}
   .admin-link:hover{background:var(--acc);color:#fff;}
+  .head-status{display:flex;align-items:center;gap:10px;color:var(--sub);font-size:12px;white-space:nowrap;}
+  .head-status .b{color:var(--txt);font-variant-numeric:tabular-nums;}
+  .head-status .hs-city{color:var(--txt);}
+  .head-status small{color:var(--sub);}
   .search{flex:1;min-width:160px;}
   .search input{width:100%;background:var(--panel);border:1px solid var(--line);border-radius:12px;
     color:var(--txt);padding:10px 14px;font-size:15px;outline:none;}
@@ -370,6 +374,11 @@
       <div class="search"><input id="q" type="search" placeholder="搜索链接…" autocomplete="off"></div>
       <div class="weather" id="weather"><span class="w-loc">天气加载中…</span></div>
       <a class="src-link" href="https://nmc.cn/publish/forecast/ANM/saihan1.html" target="_blank" rel="noopener noreferrer" title="中央气象台 · 呼和浩特赛罕区官方预报页">中央气象台</a>
+      <div class="head-status" id="head-status">
+        <span class="hs-item" id="hs-gps" title="定位状态与城市">📍 固定<span class="hs-city" id="hs-city"></span></span>
+        <span class="hs-item" id="hs-temp" title="服务器整机温度">🌡️ <span class="b" id="hs-cpu">--</span><small> °C</small></span>
+        <span class="hs-item" id="hs-wtemp" title="天气实况温度">🌤️ <span class="b" id="hs-wt">--</span><small> °C</small></span>
+      </div>
       <div class="clock"><b id="time">--:--:--</b><br><span id="date">----年--月--日</span></div>
     </div>
   </header>
@@ -1001,6 +1010,7 @@ tick(); setInterval(tick, 1000);
 // ====== 天气：固定兜底城市名；GPS 定位成功后按当前位置查询 ======
 const GEO = { name: "呼和浩特" };
 let myPos = null;  // {lon,lat} 浏览器 GPS 坐标；null 时用后端固定坐标
+let headCity = ""; // IP 归属地城市（未定位兜底）
 try {
   const saved = JSON.parse(localStorage.getItem("dashy-pos") || "null");
   if (saved && saved.lon != null && saved.lat != null) myPos = saved;
@@ -1198,6 +1208,14 @@ function emojiOf(icon, text){
   if(/晴/.test(t)) return "☀️";
   return "🌡️";
 }
+// 右上角定位状态：标识（GPS/固定）+ 城市名；已定位暂无逆地理时显示“当前位置”
+function renderHeadGps(){
+  const tag = document.getElementById("hs-gps");
+  if(!tag) return;
+  const label = myPos ? "GPS" : "固定";
+  const city = myPos ? "当前位置" : (headCity || GEO.name);
+  tag.innerHTML = "📍 " + label + '<span class="hs-city"> · ' + esc(city) + "</span>";
+}
 function weatherQuery(){
   if (!myPos) return "";
   return "?lon=" + myPos.lon + "&lat=" + myPos.lat;
@@ -1214,6 +1232,7 @@ async function loadWeather(){
     if(!hasNow){
       el.innerHTML = '<span class="w-loc">'+(reserved?"天气源预留中，暂未接入":"天气源未配置，暂未接入")+'</span>';
       el.dataset.ok = "1";
+      document.getElementById("hs-wt").textContent = "--";
       renderAlerts(j.alerts);
       renderNow(null);
       renderIndices(j.indices);
@@ -1232,6 +1251,7 @@ async function loadWeather(){
       "% · " + (j.windDir || "") + (j.windScale || "") + "级</span>" +
       '<span class="w-pos">' + posTag + "</span>";
     el.dataset.ok = "1";
+    document.getElementById("hs-wt").textContent = t1(j.temp);
     renderAlerts(j.alerts);
     renderNow(j);
     renderIndices(j.indices);
@@ -1253,10 +1273,11 @@ function locate(){
       };
       localStorage.setItem("dashy-pos", JSON.stringify(myPos));
       // GPS 坐标更新后，刷新主天气及跟随位置的 Xweather 观测/预报/空气
+      renderHeadGps();
       loadWeather();
       loadXwOb(); loadXwFc(); loadXwAir();
     },
-    () => { /* 拒绝或不可用：沿用固定坐标 */ },
+    () => { renderHeadGps(); /* 拒绝或不可用：沿用固定坐标 */ },
     { timeout: 6000, maximumAge: 300000, enableHighAccuracy: false }
   );
 }
@@ -1640,6 +1661,8 @@ function renderGeo(d){
     return;
   }
   const loc=[d.country,d.region,d.city].filter(Boolean).join(" · ")||"—";
+  headCity=[d.city,d.region].filter(Boolean).join("")||"";
+  renderHeadGps();
   const rows=[
     ["IP", d.ip],
     ["位置", loc],
@@ -1783,13 +1806,16 @@ function thColor(t){
   return "#d9433a";
 }
 function renderThermal(d){
+  const cpuEl=document.getElementById("hs-cpu");
   const grid=document.getElementById("th-grid");
-  if(!grid) return;
   if(!d || d.ok===false || !d.available){
+    if(cpuEl) cpuEl.textContent="--";
+    if(!grid) return;
     grid.innerHTML='<div class="nw-cell"><div class="nw-label">温度传感器</div><div class="nw-val">不可用</div></div>';
     return;
   }
   const c=d.cpu||{}, n=d.network||[];
+  if(cpuEl) cpuEl.textContent=t1(c.package!=null?c.package:c.max);
   const cells=[["CPU 封装", c.package], ["CPU 最高核心", c.max]];
   n.forEach(x=>cells.push([x.label||"网卡", x.temp]));
   grid.innerHTML=cells.map(function(c){
