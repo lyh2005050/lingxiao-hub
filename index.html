@@ -478,6 +478,8 @@
       <div class="m-list" id="swf-beacons"></div>
       <div class="sp-sub">短波广播频段划分</div>
       <div class="m-list" id="swf-bands"></div>
+      <div class="sp-sub">特种通信电台（非授时）</div>
+      <div class="m-list" id="swf-special"></div>
       <div class="sp-sub">收听时段规律</div>
       <div class="m-list" id="swf-notes"></div>
       <div class="m-src">频率与时段为波段划分和标准频率参考；具体电台的频率与播出时段按春秋季节目时刻表调整，以电台官方最新时刻表为准。</div>
@@ -2108,9 +2110,10 @@ function renderSwfreq(d){
   const bc=document.getElementById("swf-beacons");
   const bd=document.getElementById("swf-bands");
   const nt=document.getElementById("swf-notes");
+  const sp=document.getElementById("swf-special");
   if(!bc||!bd||!nt) return;
   d=d||{};
-  const beacons=d.beacons||[], bands=d.bands||[], notes=d.notes||[];
+  const beacons=d.beacons||[], bands=d.bands||[], notes=d.notes||[], special=d.special||[];
   bc.innerHTML=beacons.map(function(b){
     const stopped=b.status==="stopped";
     const badge=stopped?'<span class="ty-type">已停播</span>':'';
@@ -2123,8 +2126,15 @@ function renderSwfreq(d){
     return '<div class="ty-item"><div class="ty-row"><span class="ty-name">'+esc(x.band||"")+'</span><span class="ty-type">'+esc(x.range||"")+'</span></div>'+
       '<div class="ty-meta">'+esc(x.use||"")+'</div></div>';
   }).join("")||'<div class="m-empty">暂无频段表</div>';
+  if(sp){
+    sp.innerHTML=special.map(function(x){
+      const meta=(x.location||"")+(x.voice?" · "+x.voice:"")+(x.schedule?" · "+x.schedule:"")+(x.note?" · "+x.note:"");
+      return '<div class="ty-item"><div class="ty-row"><span class="ty-name">'+esc(x.call||"")+'</span><span class="ty-type">'+esc(x.freq||"")+'</span></div>'+
+        '<div class="ty-meta">'+esc(meta)+'</div></div>';
+    }).join("")||'<div class="m-empty">暂无特种通信电台</div>';
+  }
   nt.innerHTML=notes.map(function(n){return '<div class="ty-item"><div class="ty-meta">'+esc(n)+'</div></div>';}).join("")||'<div class="m-empty">暂无收听提示</div>';
-  const c=document.getElementById("swf-count"); if(c) c.textContent=beacons.length+bands.length;
+  const c=document.getElementById("swf-count"); if(c) c.textContent=beacons.length+bands.length+special.length;
 }
 async function loadSwfreq(){
   try{

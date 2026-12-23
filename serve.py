@@ -2398,7 +2398,7 @@ def _dom_check_all(items):
 
 
 # ---- 短波频率表 / 广播时段：读取本地静态清单，文件损坏时回落空表 ----
-SWFREQ_DEFAULT = {"beacons": [], "bands": [], "notes": []}
+SWFREQ_DEFAULT = {"beacons": [], "bands": [], "notes": [], "special": []}
 
 
 def _load_swfreq():
@@ -2408,9 +2408,10 @@ def _load_swfreq():
         beacons = data.get("beacons") if isinstance(data, dict) else None
         bands = data.get("bands") if isinstance(data, dict) else None
         notes = data.get("notes") if isinstance(data, dict) else None
+        special = data.get("special") if isinstance(data, dict) else None
         if not isinstance(beacons, list) or not isinstance(bands, list):
             raise ValueError("swfreq bad format")
-        return {"beacons": beacons, "bands": bands, "notes": notes or []}
+        return {"beacons": beacons, "bands": bands, "notes": notes or [], "special": special or []}
     except Exception:
         return dict(SWFREQ_DEFAULT)
 
@@ -2440,7 +2441,7 @@ def get_swfreq():
                 out = dict(ent["data"])
                 out["source"] = "fallback"
                 return out
-            return {"ok": False, "beacons": [], "bands": [], "notes": [], "source": "error"}
+            return {"ok": False, "beacons": [], "bands": [], "notes": [], "special": [], "source": "error"}
 
 
 def get_domains():
