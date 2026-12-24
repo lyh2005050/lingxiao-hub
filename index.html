@@ -1251,7 +1251,7 @@ function renderIndices(list){
   const box=document.getElementById("indices"); if(!box) return;
   if(!list||!list.length){box.innerHTML="";return;}
   box.innerHTML=list.map(x=>{
-    const icon=IDX_ICON[x.type]||"🌤️";
+    const icon=x.icon||IDX_ICON[x.type]||"🌤️";
     const name=esc(x.name||""); const cat=esc(x.category||""); const text=esc(x.text||"");
     return '<div class="idx-card"><div class="idx-top"><span class="idx-icon">'+icon+'</span>'+
       '<span class="idx-name">'+name+'</span><span class="idx-cat">'+cat+'</span></div>'+

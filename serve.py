@@ -1176,6 +1176,44 @@ def _sense_norm_alert(a):
     }
 
 
+# 心知生活指数英文 key → (中文名, 图标, 是否在前端卡片展示)；娱乐/小众类默认收起
+_SENSE_IDX = {
+    "ac": ("空调", "❄️", False),
+    "air_pollution": ("空气质量", "😷", True),
+    "airing": ("晾晒", "👕", False),
+    "allergy": ("过敏", "🤧", True),
+    "beer": ("啤酒", "🍺", False),
+    "boating": ("划船", "🚣", False),
+    "car_washing": ("洗车", "🚗", True),
+    "chill": ("着凉", "🥶", False),
+    "comfort": ("舒适", "😊", True),
+    "dating": ("约会", "💑", False),
+    "dressing": ("穿衣", "👔", True),
+    "fishing": ("钓鱼", "🎣", False),
+    "flu": ("流感", "🤒", False),
+    "hair_dressing": ("美发", "💇", False),
+    "kiteflying": ("放风筝", "🪁", False),
+    "makeup": ("化妆", "💄", False),
+    "mood": ("心情", "😄", False),
+    "morning_sport": ("晨练", "🏃", True),
+    "night_life": ("夜生活", "🌙", False),
+    "road_condition": ("路况", "🛣️", False),
+    "shopping": ("购物", "🛍️", False),
+    "sport": ("运动", "⚽", True),
+    "sunscreen": ("防晒", "🧴", True),
+    "traffic": ("交通", "🚦", False),
+    "travel": ("出行", "✈️", False),
+    "umbrella": ("雨伞", "☔", True),
+    "uv": ("紫外线", "🕶️", True),
+}
+
+
+def _sense_norm_index(k, v):
+    name, icon, _ = _SENSE_IDX.get(k, (k, "🌤️", False))
+    return {"type": k, "name": name, "icon": icon,
+            "category": v.get("brief"), "text": v.get("details")}
+
+
 def fetch_seniverse(loc):
     """心知 v3 公私钥签名：实况 + 逐日/逐小时预报；空气质量由上层 Open-Meteo 兜底。"""
     if not (SENSE_UID and SENSE_KEY):
@@ -1220,6 +1258,14 @@ def fetch_seniverse(loc):
         out["alerts"] = [_sense_norm_alert(x) for x in (al.get("alarms") or [])]
     except Exception:
         out["alerts"] = []
+    # 生活指数（仅展示白名单常用项，拉取失败不阻断实况）
+    try:
+        sg = _sense_get("life/suggestion.json", common)
+        sug = sg.get("suggestion") or {}
+        out["indices"] = [_sense_norm_index(k, v) for k, v in sug.items()
+                          if _SENSE_IDX.get(k, (None, None, False))[2]]
+    except Exception:
+        out["indices"] = []
     return out
 
 
