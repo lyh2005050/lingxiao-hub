@@ -10,11 +10,11 @@ ENV_FILE="$DIR/.env"
 THRESHOLD=3
 PORT=8090
 URL="http://127.0.0.1:${PORT}/"
-TITLE="<title>凌霄中枢</title>"
+SITE_NAME="凌霄中枢"
 TMP=/tmp/.wd-home.html
 
 SC_KEY=""
-[ -f "$ENV_FILE" ] && SC_KEY=$(grep -E '^SERVERCHAN_SENDKEY=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '"'"'")
+[ -f "$ENV_FILE" ] && SC_KEY=$(grep -E '^SERVERCHAN_SENDKEY=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d "\"'")
 
 log() { echo "[$(date '+%F %T %Z')] $*" >> "$LOG"; }
 
@@ -30,23 +30,30 @@ notify_sc() {
 }
 
 code=$(curl -sk -o "$TMP" --max-time 5 -w '%{http_code}' "$URL")
+body_hit=0
+grep -q "$SITE_NAME" "$TMP" 2>/dev/null && body_hit=1
 ok=0
-if [ "$code" = "200" ] && grep -qF "$TITLE" "$TMP"; then
+if [ "$code" = "200" ] && [ "$body_hit" = "1" ]; then
   ok=1
 fi
-rm -f "$TMP"
 
 if [ "$ok" -eq 1 ]; then
   n=$(cat "$COUNT_FILE" 2>/dev/null || echo 0)
   [ "$n" != "0" ] && log "后端已恢复（此前连续失败 ${n} 次）"
   echo 0 > "$COUNT_FILE"
+  rm -f "$TMP"
   exit 0
 fi
+
+if [ "$code" != "200" ]; then reason="HTTP ${code}"
+elif [ "$body_hit" = "0" ]; then reason="标题未命中「${SITE_NAME}」"
+else reason="unknown"; fi
 
 n=$(cat "$COUNT_FILE" 2>/dev/null || echo 0)
 n=$((n+1))
 echo "$n" > "$COUNT_FILE"
-log "探活失败 #${n}/${THRESHOLD}（HTTP ${code}）"
+log "探活失败 #${n}/${THRESHOLD}（${reason}）"
+rm -f "$TMP"
 
 if [ "$n" -ge "$THRESHOLD" ]; then
   log "达到阈值，留存当前服务状态与近期日志后重启 dashy"
