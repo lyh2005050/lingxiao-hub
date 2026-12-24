@@ -6,6 +6,9 @@ DIY Dashy 静态导航 · 零依赖后端（仅 Python 标准库）
 """
 import gzip
 import hashlib
+import hmac
+import base64
+import html as _html
 import json
 import math
 import queue
@@ -547,9 +550,7 @@ def _public_site(site):
     }
 
 
-# 和风天气：Key 与专属 Host 只留在后端，不下发到前端
-QW_KEY = os.environ.get("QW_KEY", "")
-QW_HOST = os.environ.get("QW_HOST", "devapi.qweather.com")
+# 天气主用源：和风链路已摘除；默认坐标与缓存窗口保留，实况回退 WeatherAPI / Open-Meteo 空气兜底
 QW_LOC = os.environ.get("QW_LOC", "111.7012,40.7925")  # 经度,纬度（呼和浩特赛罕区）
 QW_CACHE_TTL = int(os.environ.get("QW_CACHE_TTL", "120"))  # 成功结果缓存秒数，窗口内不回源上游
 OM_AIR_HOST = os.environ.get("OM_AIR_HOST", "air-quality-api.open-meteo.com")  # 免 key 空气质量源
@@ -558,6 +559,14 @@ OM_AIR_HOST = os.environ.get("OM_AIR_HOST", "air-quality-api.open-meteo.com")  #
 WAPI_KEY = os.environ.get("WAPI_KEY", "")
 WAPI_HOST = os.environ.get("WAPI_HOST", "https://api.weatherapi.com/v1").rstrip("/")
 WAPI_TIMEOUT = float(os.environ.get("WAPI_TIMEOUT", "10"))
+
+# ---- 心知天气（Seniverse）公私钥签名天气源（仅香港主用机配置；密钥不下发前端）----
+# 控制台-产品管理 每组密钥含公钥 uid 与私钥 key；签名方式请求只带公钥与签名，私钥不进 URL。
+SENSE_UID = os.environ.get("SENSE_UID", "")          # 公钥
+SENSE_KEY = os.environ.get("SENSE_KEY", "")          # 私钥
+SENSE_HOST = os.environ.get("SENSE_HOST", "https://api.seniverse.com").rstrip("/")
+SENSE_TTL = int(os.environ.get("SENSE_TTL", "1800"))  # 签名有效期秒，默认 30 分钟
+SENSE_TIMEOUT = float(os.environ.get("SENSE_TIMEOUT", "10"))
 
 # ---- 三亚卡片：天气走 Xweather 固定坐标，海洋浪况/潮汐走 WeatherAPI marine.json ----
 SANYA_LOC = os.environ.get("SANYA_LOC", "109.51,18.25")  # 经度,纬度（海南三亚）
@@ -582,7 +591,7 @@ TRANS_TIMEOUT = float(os.environ.get("TRANS_TIMEOUT", "8"))
 _trans_lock = threading.Lock()
 _trans_cache = {}  # hash -> {"zh": str, "ts": float}
 
-# ---- 台风（热带气旋）：复用和风 QW_KEY/QW_HOST，西北太平洋 NP 流域 ----
+# ---- 台风（热带气旋）：本地空态占位，全球台风走 Xweather ----
 TY_CACHE_TTL = int(os.environ.get("TY_CACHE_TTL", "3600"))  # 台风变化慢，1 小时缓存
 _ty_lock = threading.Lock()
 _ty_cache = {}  # "default" -> {"data":..., "ts":...}
@@ -715,58 +724,6 @@ def _valid_loc(lon, lat):
     if -180 <= lon <= 180 and -90 <= lat <= 90:
         return "%.2f,%.2f" % (lon, lat)
     return None
-
-
-def _qw_get(path, query):
-    qs = urllib.parse.urlencode(query)
-    url = "https://%s%s?%s" % (QW_HOST, path, qs)
-    req = urllib.request.Request(url, headers={"User-Agent": "dashy/1.0"})
-    with urllib.request.urlopen(req, timeout=8) as r:
-        raw = r.read()
-    if raw[:2] == b"\x1f\x8b":  # gzip
-        raw = gzip.decompress(raw)
-    return json.loads(raw.decode("utf-8"))
-
-
-def _norm_day(d):
-    return {
-        "date": d.get("fxDate"),
-        "textDay": d.get("textDay"),
-        "textNight": d.get("textNight"),
-        "iconDay": d.get("iconDay"),
-        "iconNight": d.get("iconNight"),
-        "tempMax": d.get("tempMax"),
-        "tempMin": d.get("tempMin"),
-        "windDir": d.get("windDirDay"),
-        "windScale": d.get("windScaleDay"),
-        "windSpeed": d.get("windSpeedDay"),
-        "humidity": d.get("humidity"),
-        "precip": d.get("precip"),
-        "uvIndex": d.get("uvIndex"),
-        "vis": d.get("vis"),
-        "cloud": d.get("cloud"),
-        "sunrise": d.get("sunrise"),
-        "sunset": d.get("sunset"),
-        "moonPhase": d.get("moonPhase"),
-    }
-
-
-def _norm_hour(h):
-    return {
-        "fxTime": h.get("fxTime"),
-        "temp": h.get("temp"),
-        "icon": h.get("icon"),
-        "text": h.get("text"),
-        "windDir": h.get("windDir"),
-        "windScale": h.get("windScale"),
-        "windSpeed": h.get("windSpeed"),
-        "humidity": h.get("humidity"),
-        "pop": h.get("pop"),
-        "precip": h.get("precip"),
-        "pressure": h.get("pressure"),
-        "cloud": h.get("cloud"),
-        "dew": h.get("dew"),
-    }
 
 
 def _pm25_level(v):
@@ -1083,6 +1040,189 @@ def fetch_wapi(loc):
     return out
 
 
+# ---- 心知天气（Seniverse）公私钥签名 ----
+
+def _sense_sig():
+    """心知签名：参与签名参数仅 ts/ttl/uid（字典序），HMAC-SHA1(私钥) → Base64。
+
+    私钥只用于本地签名，不出现在请求地址；sig 取原始 Base64，随 query 统一编码，
+    其它业务参数（location/language/unit）不参与签名。
+    """
+    ts = str(int(time.time()))
+    msg = "ts=%s&ttl=%s&uid=%s" % (ts, SENSE_TTL, SENSE_UID)
+    digest = hmac.new(SENSE_KEY.encode("utf-8"), msg.encode("utf-8"), hashlib.sha1).digest()
+    # sig 取原始 Base64；随 query 统一由 urlencode 编码，不再单独二次编码
+    sig = base64.b64encode(digest).decode("utf-8")
+    return {"uid": SENSE_UID, "ts": ts, "ttl": SENSE_TTL, "sig": sig}
+
+
+def _sense_loc(loc):
+    """本站 lon,lat → 心知 lat:lon（英文冒号分隔）。"""
+    lon, lat = (loc.split(",") + [None, None])[:2]
+    try:
+        return "%.2f:%.2f" % (float(lat), float(lon))
+    except (TypeError, ValueError):
+        return loc
+
+
+def _sense_get(path, query):
+    if not (SENSE_UID and SENSE_KEY):
+        raise RuntimeError("seniverse keys not configured")
+    q = dict(query)
+    q.update(_sense_sig())
+    qs = urllib.parse.urlencode(q)
+    url = "%s/v3/%s?%s" % (SENSE_HOST, path.lstrip("/"), qs)
+    req = urllib.request.Request(url, headers={"User-Agent": "dashy/1.0"})
+    with urllib.request.urlopen(req, timeout=SENSE_TIMEOUT) as r:
+        raw = r.read()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    data = json.loads(raw.decode("utf-8", "ignore") or "{}")
+    res = (data.get("results") or [None])[0]
+    if not res:
+        raise RuntimeError("seniverse empty result: " + str(data.get("status") or data)[:120])
+    return res
+
+
+def _sense_norm_current(n):
+    return {
+        "icon": n.get("code"),
+        "text": n.get("text"),
+        "temp": n.get("temperature"),
+        "windDir": n.get("wind_direction"),
+        "windScale": n.get("wind_scale"),
+        "windSpeed": n.get("wind_speed"),
+        "humidity": n.get("humidity"),
+        "feelsLike": n.get("feels_like"),
+        "pressure": n.get("pressure"),
+        "vis": n.get("visibility"),
+        "cloud": n.get("clouds"),
+        "dew": n.get("dew_point"),
+    }
+
+
+def _sense_norm_day(d):
+    return {
+        "date": d.get("date"),
+        "textDay": d.get("text_day"),
+        "textNight": d.get("text_night"),
+        "iconDay": d.get("code_day"),
+        "iconNight": d.get("code_night"),
+        "tempMax": d.get("high"),
+        "tempMin": d.get("low"),
+        "windDir": d.get("wind_direction"),
+        "windScale": d.get("wind_scale"),
+        "windSpeed": d.get("wind_speed"),
+        "humidity": d.get("humidity"),
+        "precip": d.get("precip") or d.get("rainfall"),
+        "uvIndex": None,
+        "vis": None,
+        "cloud": None,
+        "sunrise": None,
+        "sunset": None,
+        "moonPhase": None,
+    }
+
+
+def _sense_norm_hour(h):
+    return {
+        "fxTime": h.get("time"),
+        "temp": h.get("temperature"),
+        "icon": h.get("code"),
+        "text": h.get("text"),
+        "windDir": h.get("wind_direction"),
+        "windScale": h.get("wind_scale"),
+        "windSpeed": h.get("wind_speed"),
+        "humidity": h.get("humidity"),
+        "pop": None,
+        "precip": h.get("precip"),
+        "pressure": None,
+        "cloud": None,
+        "dew": None,
+    }
+
+
+_SENSE_ALERT_COLOR = {"红色": "red", "橙色": "orange", "黄色": "yellow", "蓝色": "blue"}
+
+
+def _sense_norm_air(air):
+    city = (air or {}).get("city") or {}
+    if not city:
+        return None
+    pm25, pm10 = city.get("pm25"), city.get("pm10")
+    est = _aqi_from_pm(pm25, pm10) or {}
+    return {
+        "aqi": city.get("aqi"),
+        "category": city.get("quality") or est.get("category"),
+        "color": est.get("color"),
+        "primary": city.get("primary_pollutant") or est.get("primary") or "—",
+        "pm25": pm25, "pm10": pm10,
+    }
+
+
+def _sense_norm_alert(a):
+    return {
+        "id": hashlib.md5((str(a.get("title")) + "|" + str(a.get("pub_date"))).encode("utf-8")).hexdigest(),
+        "sender": "心知天气",
+        "type": a.get("type"),
+        "icon": None,
+        "color": _SENSE_ALERT_COLOR.get(a.get("level"), "gray"),
+        "severity": a.get("level"),
+        "headline": a.get("title"),
+        "description": a.get("description"),
+        "instruction": None,
+        "issuedTime": a.get("pub_date"),
+        "expireTime": None,
+    }
+
+
+def fetch_seniverse(loc):
+    """心知 v3 公私钥签名：实况 + 逐日/逐小时预报；空气质量由上层 Open-Meteo 兜底。"""
+    if not (SENSE_UID and SENSE_KEY):
+        raise RuntimeError("seniverse keys not configured")
+    qloc = _sense_loc(loc)
+    common = {"location": qloc, "language": "zh-Hans", "unit": "c"}
+    now = _sense_get("weather/now.json", common)
+    out = {
+        "ok": True, "icon": None, "text": None, "temp": None, "windDir": None,
+        "windScale": None, "windSpeed": None, "humidity": None,
+        "feelsLike": None, "pressure": None, "vis": None, "cloud": None,
+        "dew": None, "precip": None, "obsTime": now.get("last_update"),
+        "daily": [], "hourly": [], "air": None, "indices": [], "alerts": [],
+    }
+    out.update(_sense_norm_current(now.get("now") or {}))
+    # 逐日预报（免费版 3 天，拉取失败不阻断实况）
+    try:
+        d = _sense_get("weather/daily.json", dict(common, start=0, days=7))
+        out["daily"] = [_sense_norm_day(x) for x in (d.get("daily") or [])]
+    except Exception:
+        out["daily"] = []
+    # 逐小时预报（拉取失败不阻断实况）
+    try:
+        h = _sense_get("weather/hourly.json", dict(common, start=0, hours=24))
+        out["hourly"] = [_sense_norm_hour(x) for x in (h.get("hourly") or [])]
+    except Exception:
+        out["hourly"] = []
+    # 空气质量：优先心知实况，失败回退 Open-Meteo
+    try:
+        ar = _sense_get("air/now.json", common)
+        out["air"] = _sense_norm_air(ar.get("air"))
+    except Exception:
+        out["air"] = None
+    if not out["air"]:
+        try:
+            out["air"] = _fetch_air_om(loc)
+        except Exception:
+            out["air"] = None
+    # 气象预警（拉取失败不阻断实况）
+    try:
+        al = _sense_get("weather/alarm.json", common)
+        out["alerts"] = [_sense_norm_alert(x) for x in (al.get("alarms") or [])]
+    except Exception:
+        out["alerts"] = []
+    return out
+
+
 def _wapi_norm_marine(data):
     """归一化 WeatherAPI marine.json：当前浪况 + 逐日浪高极值/潮汐。缺字段留空。"""
     loc = data.get("location") or {}
@@ -1159,24 +1299,6 @@ def get_marine():
 
 
 
-def _norm_alert(a):
-    ct = a.get("color") or {}
-    et = a.get("eventType") or {}
-    return {
-        "id": a.get("id"),
-        "sender": a.get("senderName"),
-        "type": et.get("name"),
-        "icon": a.get("icon"),
-        "color": ct.get("code"),
-        "severity": a.get("severity"),
-        "headline": a.get("headline"),
-        "description": a.get("description"),
-        "instruction": a.get("instruction"),
-        "issuedTime": a.get("issuedTime"),
-        "expireTime": a.get("expireTime"),
-    }
-
-
 def _parse_iso(s):
     if not s:
         return None
@@ -1229,91 +1351,29 @@ def fetch_plugin_weather(loc):
 
 
 def fetch_qweather(loc):
-    # 和风已停用：新天气源走 WeatherAPI；未配置新源时返回空态，空气兜底 Open-Meteo
-    if not QW_KEY:
-        if WAPI_KEY:
-            try:
-                return fetch_wapi(loc)
-            except Exception:
-                pass
-        out = {
-            "ok": True, "icon": None, "text": None, "temp": None,
-            "windDir": None, "windScale": None, "windSpeed": None,
-            "humidity": None, "feelsLike": None, "pressure": None,
-            "vis": None, "cloud": None, "dew": None, "precip": None,
-            "obsTime": None, "daily": [], "hourly": [], "air": None,
-            "indices": [], "alerts": [],
-        }
+    # 天气主用源：心知（公私钥签名）优先，其次 WeatherAPI；都未配置时返回空态，空气兜底 Open-Meteo
+    if SENSE_UID and SENSE_KEY:
         try:
-            out["air"] = _fetch_air_om(loc)
+            return fetch_seniverse(loc)
         except Exception:
-            out["air"] = None
-        return out
-    # 实况天气（对齐和风 App 顶部当前天气）
-    now_data = _qw_get("/v7/weather/now", {"location": loc, "key": QW_KEY})
-    if now_data.get("code") != "200":
-        raise RuntimeError("qweather now code " + str(now_data.get("code")))
-    n = now_data["now"]
+            pass
+    if WAPI_KEY:
+        try:
+            return fetch_wapi(loc)
+        except Exception:
+            pass
     out = {
-        "ok": True,
-        "icon": n.get("icon"),
-        "text": n.get("text"),
-        "temp": n.get("temp"),
-        "windDir": n.get("windDir"),
-        "windScale": n.get("windScale"),
-        "windSpeed": n.get("windSpeed"),
-        "humidity": n.get("humidity"),
-        "feelsLike": n.get("feelsLike"),
-        "pressure": n.get("pressure"),
-        "vis": n.get("vis"),
-        "cloud": n.get("cloud"),
-        "dew": n.get("dew"),
-        "precip": n.get("precip"),
-        "obsTime": n.get("obsTime"),
-        "daily": [],
-        "hourly": [],
-        "air": None,
-        "indices": [],
-        "alerts": [],
+        "ok": True, "icon": None, "text": None, "temp": None,
+        "windDir": None, "windScale": None, "windSpeed": None,
+        "humidity": None, "feelsLike": None, "pressure": None,
+        "vis": None, "cloud": None, "dew": None, "precip": None,
+        "obsTime": None, "daily": [], "hourly": [], "air": None,
+        "indices": [], "alerts": [],
     }
-    # 未来 7 天逐天预报（拉取失败不阻断实况展示）
-    try:
-        fc = _qw_get("/v7/weather/7d", {"location": loc, "key": QW_KEY})
-        if fc.get("code") == "200":
-            out["daily"] = [_norm_day(x) for x in fc.get("daily", [])]
-    except Exception:
-        out["daily"] = []
-    # 未来 24 小时逐小时预报（拉取失败不阻断实况展示）
-    try:
-        hc = _qw_get("/v7/weather/24h", {"location": loc, "key": QW_KEY})
-        if hc.get("code") == "200":
-            out["hourly"] = [_norm_hour(x) for x in hc.get("hourly", [])]
-    except Exception:
-        out["hourly"] = []
-    # 实时空气质量（Open-Meteo，拉取失败不阻断实况展示）
     try:
         out["air"] = _fetch_air_om(loc)
     except Exception:
         out["air"] = None
-    # 生活指数（运动/洗车/穿衣/紫外线/舒适度/感冒，拉取失败不阻断实况展示）
-    try:
-        ic = _qw_get("/v7/indices/1d", {"location": loc, "key": QW_KEY, "type": "1,2,3,5,8,9"})
-        if ic.get("code") == "200":
-            out["indices"] = [{
-                "type": x.get("type"), "name": x.get("name"),
-                "category": x.get("category"), "text": x.get("text"),
-                "date": x.get("date"),
-            } for x in ic.get("daily", [])]
-    except Exception:
-        out["indices"] = []
-    # 生效中的官方预警（拉取失败不阻断天气展示）
-    try:
-        lon_s, lat_s = loc.split(",")[:2]
-        alert = _qw_get("/weatheralert/v1/current/%s/%s" % (lat_s, lon_s),
-                        {"key": QW_KEY, "localTime": "true", "lang": "zh"})
-        out["alerts"] = [_norm_alert(a) for a in alert.get("alerts", [])]
-    except Exception:
-        out["alerts"] = []
     return out
 
 
@@ -1331,7 +1391,7 @@ def get_weather(loc=None):
             _filter_alerts(out)
             return out
         try:
-            # 优先走预留可插拔天气源；未启用/空态时回退现有和风/WeatherAPI 链路
+            # 优先走预留可插拔天气源；未启用/空态时回退 WeatherAPI / 空态兜底
             plug = fetch_plugin_weather(loc)
             if plug.get("ok"):
                 data = plug
@@ -1565,7 +1625,7 @@ def _xw_request(path, query):
 
 
 def _xw_p(loc):
-    """和风坐标 'lon,lat' 转 Xweather 'lat,lon'。"""
+    """'lon,lat' 顺序坐标转 Xweather 'lat,lon'。"""
     parts = str(loc).split(",")
     if len(parts) >= 2:
         return "%s,%s" % (parts[1].strip(), parts[0].strip())
@@ -3444,6 +3504,81 @@ def _apply_seo(path, html):
     return html
 
 
+# ---- 静态书签 SSR：服务端直出书签片段，作为不执行 JS 的爬虫/读屏兜底；浏览器加载后仍由前端 JS 接管重建 ----
+_BOOKMARKS_CACHE = {"fp": "", "html": ""}
+
+
+def _safe_url(u):
+    """只放行 http/https 且带主机名的链接，拦截 javascript: 等危险协议。"""
+    try:
+        p = urlparse(u)
+        if p.scheme in ("http", "https") and p.netloc:
+            return u
+    except Exception:
+        pass
+    return ""
+
+
+def _host_of(u):
+    try:
+        return urlparse(u).hostname or u
+    except Exception:
+        return u
+
+
+def _render_bookmarks(site):
+    """把公开书签渲染成静态 HTML 片段，结构与前端 render() 输出保持一致。"""
+    raw = {g.get("title"): g for g in site.get("groups", [])}
+    parts = []
+    for g in _public_site(site).get("groups", []):
+        rawg = raw.get(g.get("title"), {})
+        pin = {l.get("name"): bool(l.get("pinned")) for l in rawg.get("links", [])}
+        links = sorted(g.get("links", []), key=lambda l: 0 if pin.get(l.get("name")) else 1)
+        cards = []
+        for l in links:
+            url = _safe_url(l.get("url", ""))
+            if not url:
+                continue
+            name = _html.escape(l.get("name", "") or "")
+            desc = _html.escape(l.get("desc", "") or _host_of(l.get("url", "")))
+            icon = _html.escape(l.get("icon", "") or "🔗")
+            pin_mark = "📌 " if pin.get(l.get("name")) else ""
+            cards.append(
+                '<a class="card" href="%s" target="_blank" rel="noopener noreferrer">'
+                '<span class="c-icon">%s</span>'
+                '<span class="c-text"><span class="c-name">%s%s</span>'
+                '<span class="c-desc">%s</span></span></a>'
+                % (_html.escape(url), icon, pin_mark, name, desc)
+            )
+        if cards:
+            parts.append(
+                '<section class="group">'
+                '<div class="group-head"><span class="g-icon">%s</span>'
+                '<span class="g-title">%s</span><span class="g-count">%d</span>'
+                '<span class="arrow">▼</span></div>'
+                '<div class="group-body">%s</div></section>'
+                % (_html.escape(g.get("icon", "📁")),
+                   _html.escape(g.get("title", "")), len(cards), "".join(cards))
+            )
+    return "".join(parts)
+
+
+def _inject_bookmarks(html, site):
+    """把服务端渲染的书签片段注入空的 #boards 容器；片段按配置指纹缓存。"""
+    frag = ""
+    if site:
+        fp = hashlib.md5(json.dumps(site.get("groups", []), ensure_ascii=False,
+                                    sort_keys=True).encode("utf-8")).hexdigest()
+        if _BOOKMARKS_CACHE["fp"] != fp:
+            _BOOKMARKS_CACHE["fp"] = fp
+            _BOOKMARKS_CACHE["html"] = _render_bookmarks(site)
+        frag = _BOOKMARKS_CACHE["html"]
+    if not frag:
+        return html
+    return re.sub(r'(<main id="boards">)(\s*)(</main>)',
+                  lambda m: m.group(1) + frag + m.group(3), html, count=1)
+
+
 
 def _probe_one(url):
     """后台鉴权后的单链接探活；仅 http/https。"""
@@ -4148,7 +4283,9 @@ class Handler(BaseHTTPRequestHandler):
             with open(target, "rb") as f:
                 body = f.read()
             if ctype.startswith("text/html") and (path in SEO_META or path == "/index.html"):
-                body = _apply_seo(path, body.decode("utf-8")).encode("utf-8")
+                text = _apply_seo(path, body.decode("utf-8"))
+                text = _inject_bookmarks(text, _load_site())
+                body = text.encode("utf-8")
             self._send(200, body, ctype, cache=cache)
         except OSError:
             self._send(500, b"read error", "text/plain; charset=utf-8")

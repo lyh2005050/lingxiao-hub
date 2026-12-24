@@ -68,8 +68,11 @@ python3 serve.py  # 默认监听 80，需要 root；改 PORT=8080 可免 root �
 | `JM_CLIENT_ID` | 空 | Jamendo 音乐，留空则不显示音乐模块 |
 | `JM_LIMIT` | `12` | 展示曲目数 |
 | `JM_CACHE_TTL` | `300` | 榜单缓存秒数，省接口额度 |
-| `QW_KEY` | 空 | 和风天气 API Key，留空则天气模块无数据 |
-| `QW_HOST` | `devapi.qweather.com` | 和风接口域名，专属订阅填自己的 |
+| `SENSE_UID` | 空 | 心知天气公钥，与 `SENSE_KEY` 同时填写后启用（签名鉴权，私钥不下发前端） |
+| `SENSE_KEY` | 空 | 心知天气私钥，签名方式请求不出现在 URL |
+| `SENSE_HOST` | `https://api.seniverse.com` | 心知 API 基址，一般无需改 |
+| `SENSE_TTL` | `1800` | 签名有效期秒，默认 30 分钟 |
+| `SENSE_TIMEOUT` | `10` | 心知上游请求超时秒数 |
 | `EQ_CACHE_TTL` | `300` | 地震目录缓存秒数 |
 | `EQ_LIMIT` | `10` | 前台展示地震条数 |
 | `EQ_MIN_MAG` | `0` | 最小震级过滤 |
