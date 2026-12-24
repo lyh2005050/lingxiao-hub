@@ -1503,7 +1503,7 @@ function renderTyphoon(d){
   const sts=d.storms||[];
   if(cnt) cnt.textContent=sts.length?("活跃 "+sts.length):"";
   if(!sts.length){
-    box.innerHTML='<div class="m-empty">当前西北太平洋及南海无活跃台风</div>';
+    box.innerHTML='<div class="m-empty">'+(d.source==="reserved"?"台风活动上游暂未接入":"当前西北太平洋及南海无活跃台风")+'</div>';
     return;
   }
   box.innerHTML=sts.map(function(s){
