@@ -367,6 +367,7 @@ def _default_site():
         "subtitle": "",
         "footer": "改链接：在后台「链接管理」里增删改；天气数据由本机后端代理获取。",
         "announcement": "",
+        "popup": {"enabled": False, "title": "公告", "text": "", "days": 7},
         "theme": "pink",
         "modules": {"weather": True, "music": True, "radio": True, "access": True, "earthquake": True,
                      "nodes": True, "propagation": True, "domains": True, "thermal": True,
@@ -418,6 +419,9 @@ def _load_site():
             for k in ("title", "subtitle", "footer", "announcement", "theme"):
                 if k in data:
                     site[k] = str(data[k])
+            pop = data.get("popup")
+            if isinstance(pop, dict):
+                site["popup"] = _clean_popup(pop)
             mods = data.get("modules")
             if isinstance(mods, dict):
                 for k in ("weather", "music", "radio", "access", "earthquake", "nodes",
@@ -453,6 +457,23 @@ def _save_site(site):
     _broadcast_site_changed()
 
 
+def _clean_popup(pop):
+    """清洗弹窗公告配置：开关 / 标题 / 正文 / 保留天数(0~30 天)。"""
+    if not isinstance(pop, dict):
+        pop = {}
+    try:
+        days = int(pop.get("days", 7))
+    except (TypeError, ValueError):
+        days = 7
+    days = max(0, min(30, days))
+    return {
+        "enabled": bool(pop.get("enabled", False)),
+        "title": str(pop.get("title", "公告"))[:30],
+        "text": str(pop.get("text", ""))[:500],
+        "days": days,
+    }
+
+
 def _clean_link(l):
     if not isinstance(l, dict):
         return None
@@ -478,6 +499,7 @@ def _clean_site(data):
     for k in ("title", "subtitle", "footer", "announcement"):
         if k in data:
             out[k] = str(data[k])[:200]
+    out["popup"] = _clean_popup(data.get("popup"))
     theme = str(data.get("theme", "pink"))
     out["theme"] = theme if re.fullmatch(r"[A-Za-z0-9\-]{1,32}", theme) else "pink"
     mods = data.get("modules")
@@ -518,6 +540,7 @@ def _public_site(site):
         "title": site.get("title", "凌霄中枢"),
         "subtitle": site.get("subtitle", ""),
         "announcement": site.get("announcement", ""),
+        "popup": site.get("popup", {"enabled": False, "title": "公告", "text": "", "days": 7}),
         "theme": site.get("theme", "pink"),
         "modules": site.get("modules", {}),
         "groups": groups,
@@ -4530,6 +4553,12 @@ td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
     <label class="row">站点标题 <input id="ap-title" style="flex:1"></label>
     <label class="row">副标题 <input id="ap-subtitle" style="flex:1"></label>
     <label class="row">公告横幅 <textarea id="ap-announcement" rows="2" placeholder="留空则不显示公告"></textarea></label>
+    <label class="row">弹窗公告
+      <label class="chk"><input type="checkbox" id="ap-popup-enabled"> 打开页面时弹出公告弹窗</label>
+    </label>
+    <label class="row">弹窗标题 <input id="ap-popup-title" style="flex:1" placeholder="如：公告 / 通知"></label>
+    <label class="row">弹窗正文 <textarea id="ap-popup-text" rows="3" placeholder="支持换行；留空则不弹"></textarea></label>
+    <label class="row">关闭后 N 天内不再弹 <input id="ap-popup-days" type="number" min="0" max="30" step="1" style="width:90px"></label>
     <label class="row">页脚说明 <textarea id="ap-footer" rows="2"></textarea></label>
     <label class="row">主题皮肤
       <select id="ap-theme"></select>
@@ -4688,7 +4717,7 @@ document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{
   document.getElementById("t-"+b.dataset.t).classList.add("on");
 });
 
-let SITE={title:"",subtitle:"",footer:"",announcement:"",theme:"pink",modules:{weather:true,music:true,radio:true,access:true},groups:[]};
+let SITE={title:"",subtitle:"",footer:"",announcement:"",popup:{enabled:false,title:"公告",text:"",days:7},theme:"pink",modules:{weather:true,music:true,radio:true,access:true},groups:[]};
 let MT={enabled:false,windows:[]};
 // ====== 主题配色库（200+ 浅/深色系，按色相生成）======
 const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
@@ -4855,6 +4884,11 @@ function fillAppearance(){
   document.getElementById("ap-subtitle").value=SITE.subtitle||"";
   document.getElementById("ap-announcement").value=SITE.announcement||"";
   document.getElementById("ap-footer").value=SITE.footer||"";
+  const pop=SITE.popup||{enabled:false,title:"公告",text:"",days:7};
+  document.getElementById("ap-popup-enabled").checked=!!pop.enabled;
+  document.getElementById("ap-popup-title").value=pop.title||"";
+  document.getElementById("ap-popup-text").value=pop.text||"";
+  document.getElementById("ap-popup-days").value=(pop.days==null?7:pop.days);
   document.getElementById("ap-theme").value=SITE.theme||"pink";
   document.getElementById("ap-mod-weather").checked=!!SITE.modules.weather;
   document.getElementById("ap-mod-music").checked=!!SITE.modules.music;
@@ -4884,6 +4918,12 @@ async function saveAppearance(ev){
   SITE.subtitle=document.getElementById("ap-subtitle").value.trim();
   SITE.announcement=document.getElementById("ap-announcement").value.trim();
   SITE.footer=document.getElementById("ap-footer").value.trim();
+  let popDays=parseInt(document.getElementById("ap-popup-days").value,10);
+  if(!Number.isFinite(popDays)) popDays=7;
+  SITE.popup={enabled:document.getElementById("ap-popup-enabled").checked,
+    title:document.getElementById("ap-popup-title").value.trim(),
+    text:document.getElementById("ap-popup-text").value.trim(),
+    days:popDays};
   SITE.theme=document.getElementById("ap-theme").value;
   SITE.modules={weather:document.getElementById("ap-mod-weather").checked,music:document.getElementById("ap-mod-music").checked,radio:document.getElementById("ap-mod-radio").checked,earthquake:document.getElementById("ap-mod-eq").checked,nodes:document.getElementById("ap-mod-nodes").checked,propagation:document.getElementById("ap-mod-prop").checked,domains:document.getElementById("ap-mod-domains").checked,thermal:document.getElementById("ap-mod-thermal").checked,host:document.getElementById("ap-mod-host").checked,hitokoto:document.getElementById("ap-mod-hitokoto").checked,geo:document.getElementById("ap-mod-geo").checked,typhoon:document.getElementById("ap-mod-typhoon").checked,globalCyclone:document.getElementById("ap-mod-globalcyclone").checked,xwOb:document.getElementById("ap-mod-xwob").checked,xwFc:document.getElementById("ap-mod-xwfc").checked,xwAir:document.getElementById("ap-mod-xwair").checked,xwLt:document.getElementById("ap-mod-xwlt").checked,sanya:document.getElementById("ap-mod-sanya").checked,swfreq:document.getElementById("ap-mod-swfreq").checked,translate:document.getElementById("ap-mod-translate").checked,ai:document.getElementById("ap-mod-ai").checked};
   try{

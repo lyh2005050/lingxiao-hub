@@ -37,6 +37,14 @@
   .announce{background:var(--panel2);border:1px solid var(--line);border-left:4px solid var(--acc);
     border-radius:12px;padding:11px 14px;margin-bottom:18px;font-size:13.5px;color:var(--txt);line-height:1.6}
   .announce:empty{display:none}
+  /* ====== 公告弹窗 ====== */
+  .popup-mask{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:80;padding:20px;}
+  .popup-card{background:var(--panel);border:1px solid var(--line);border-radius:16px;max-width:420px;width:100%;padding:22px 20px 18px;box-shadow:0 18px 50px rgba(0,0,0,.3);}
+  .popup-title{font-size:16px;font-weight:700;color:var(--txt);margin-bottom:10px;display:flex;align-items:center;gap:8px;}
+  .popup-text{font-size:14px;line-height:1.7;color:var(--sub);white-space:pre-wrap;word-break:break-word;}
+  .popup-actions{margin-top:18px;text-align:right;}
+  .popup-actions button{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:8px 20px;font-size:14px;cursor:pointer;font-family:inherit;}
+  .popup-actions button:active{transform:scale(.96);}
   *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;}
   body{background:var(--bg-grad);background-attachment:fixed;color:var(--txt);
     font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
@@ -387,6 +395,9 @@
   </header>
 
   <div id="announce" class="announce"></div>
+
+  <!-- 公告弹窗（后台 popup 配置驱动，默认不渲染） -->
+  <div id="popup-root"></div>
 
   <div id="alerts" class="alerts"></div>
 
@@ -763,7 +774,7 @@ const FALLBACK_SECTIONS = [
 // ====== 配置结束 ======
 
 let SECTIONS = JSON.parse(JSON.stringify(FALLBACK_SECTIONS));
-let SITE_CONF = {title:"",subtitle:"",announcement:"",theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,typhoon:true,globalCyclone:true,xwOb:true,xwFc:true,xwAir:true,xwLt:true,sanya:true,swfreq:true,ai:false},groups:[]};
+let SITE_CONF = {title:"",subtitle:"",announcement:"",popup:{enabled:false,title:"公告",text:"",days:7},theme:"pink",modules:{weather:true,music:true,earthquake:true,host:true,hitokoto:true,geo:true,typhoon:true,globalCyclone:true,xwOb:true,xwFc:true,xwAir:true,xwLt:true,sanya:true,swfreq:true,ai:false},groups:[]};
 
 // ====== 主题配色库（200+ 浅/深色系，按色相生成；粉色细分多款）======
 const HUE_NAMES=[[15,"绯红"],[45,"橙"],[70,"金黄"],[95,"黄绿"],[150,"绿"],[185,"青"],[215,"海蓝"],[260,"紫"],[300,"品红"],[330,"玫红"],[361,"绯红"]];
@@ -895,10 +906,42 @@ function render(filter){
 }
 
 // ====== 后台站点配置（标题 / 公告 / 皮肤 / 模块 / 链接）======
+// 公告弹窗：后台 popup 配置驱动；同版本在保留天数内不再弹，改文案后重新弹
+function renderPopup(pop){
+  const root=document.getElementById("popup-root");
+  if(!root) return;
+  pop=pop||{};
+  root.innerHTML="";
+  if(!pop.enabled || !String(pop.text||"").trim()) return;
+  const title=String(pop.title||"公告").trim()||"公告";
+  const text=String(pop.text).trim();
+  const days=Number.isFinite(+pop.days)?+pop.days:7;
+  const fp=title+"\u0001"+text;
+  let closed={v:"",at:0};
+  try{ closed=JSON.parse(localStorage.getItem("dashy-popup")||"{}")||{}; }catch(e){}
+  const fresh=closed.v===fp && (Date.now()-closed.at) < days*86400000;
+  if(fresh) return;
+  const mask=document.createElement("div");
+  mask.className="popup-mask";
+  mask.innerHTML=
+    '<div class="popup-card" role="dialog" aria-modal="true">'+
+      '<div class="popup-title">📢 '+esc(title)+'</div>'+
+      '<div class="popup-text">'+esc(text)+'</div>'+
+      '<div class="popup-actions"><button type="button" id="popup-ok">我知道了</button></div>'+
+    '</div>';
+  const close=()=>{
+    try{ localStorage.setItem("dashy-popup",JSON.stringify({v:fp,at:Date.now()})); }catch(e){}
+    root.innerHTML="";
+  };
+  mask.querySelector("#popup-ok").onclick=close;
+  root.appendChild(mask);
+}
+
 function applySite(conf){
   SITE_CONF = conf || SITE_CONF;
   const ann = document.getElementById("announce");
   if(ann) ann.textContent = conf.announcement || "";
+  renderPopup(conf.popup);
   if(conf.title){
     const logo = document.querySelector(".logo");
     if(logo) logo.innerHTML = "🛰️ " + esc(conf.title);
