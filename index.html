@@ -69,6 +69,7 @@
   .head-status .b{color:var(--txt);font-variant-numeric:tabular-nums;}
   .head-status .hs-city{color:var(--txt);}
   .head-status small{color:var(--sub);}
+  .head-status .sep-hs{margin:0 6px;color:var(--line);}
   .search{flex:1;min-width:160px;}
   .search input{width:100%;background:var(--panel);border:1px solid var(--line);border-radius:12px;
     color:var(--txt);padding:10px 14px;font-size:15px;outline:none;}
@@ -379,6 +380,7 @@
         <span class="hs-item" id="hs-temp" title="服务器整机温度">🌡️ <span class="b" id="hs-cpu">--</span><small> °C</small></span>
         <span class="hs-item" id="hs-wtemp" title="天气实况温度">🌤️ <span class="b" id="hs-wt">--</span><small> °C</small></span>
         <span class="hs-item" id="hs-feels" title="体感温度">🤗 <span class="b" id="hs-fl">--</span><small> °C</small></span>
+        <span class="hs-item" id="hs-age" title="域名注册与建站运行天数">📅 --</span>
       </div>
       <div class="clock"><b id="time">--:--:--</b><br><span id="date">----年--月--日</span></div>
     </div>
@@ -1041,6 +1043,22 @@ function tick(){
     d.getFullYear()+"年"+p(d.getMonth()+1)+"月"+p(d.getDate())+"日 周"+week;
 }
 tick(); setInterval(tick, 1000);
+
+// ====== 站点：域名注册日 / 建站上线日（状态区运行天数外显）======
+const SITE_REG_DATE = new Date("2026-07-30T00:00:00+08:00"); // 主域名 629.pw0769.site 注册
+const SITE_BIRTH_DATE = new Date("2026-12-09T00:00:00+08:00"); // 首次提交并部署上线
+function _daysBetween(a, b){ return Math.max(0, Math.floor((b - a) / 86400000)); }
+function renderSiteAge(){
+  const el = document.getElementById("hs-age");
+  if(!el) return;
+  const now = new Date();
+  const age = _daysBetween(SITE_BIRTH_DATE, now);
+  const pad = n => String(n).padStart(2, "0");
+  const reg = SITE_REG_DATE.getFullYear()+"-"+pad(SITE_REG_DATE.getMonth()+1)+"-"+pad(SITE_REG_DATE.getDate());
+  el.innerHTML = '📅 <span class="b">'+reg+'</span> 注册<span class="sep-hs">·</span>🚀 运行 <span class="b">'+age+'</span> 天';
+  el.title = "域名注册 "+reg+" · 建站上线 2026-12-09，已运行 "+age+" 天";
+}
+renderSiteAge();
 
 // ====== 天气：固定兜底城市名；GPS 定位成功后按当前位置查询 ======
 const GEO = { name: "呼和浩特" };
