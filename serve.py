@@ -1344,54 +1344,14 @@ def get_weather(loc=None):
 
 
 def _ty_fetch():
-    """回源和风热带气旋：先取 NP 流域当前年台风列表，再为活跃台风取实况路径。"""
-    if not QW_KEY:
-        raise RuntimeError("qweather key disabled")
-    year = datetime.now().year
-    lst = _qw_get("/v7/tropical/storm-list",
-                  {"key": QW_KEY, "basin": "NP", "year": str(year)})
-    if lst.get("code") != "200":
-        raise RuntimeError("typhoon list code " + str(lst.get("code")))
-    storms = lst.get("storm") or []
-    active = [s for s in storms if str(s.get("isActive")) == "1"]
-    out_storms = []
-    for s in active:
-        sid = s.get("id")
-        if not sid:
-            continue
-        base = {
-            "id": sid, "name": s.get("name"), "type": None,
-            "lat": None, "lon": None, "pressure": None, "windSpeed": None,
-            "moveSpeed": None, "moveDir": None, "move360": None,
-            "isActive": "1", "pubTime": None,
-            "fxLink": lst.get("fxLink"),
-        }
-        try:
-            tr = _qw_get("/v7/tropical/storm-track",
-                         {"key": QW_KEY, "stormid": sid})
-            now = tr.get("now") or {}
-            base.update({
-                "type": now.get("type"),
-                "lat": now.get("lat"),
-                "lon": now.get("lon"),
-                "pressure": now.get("pressure"),
-                "windSpeed": now.get("windSpeed"),
-                "moveSpeed": now.get("moveSpeed"),
-                "moveDir": now.get("moveDir"),
-                "move360": now.get("move360"),
-                "isActive": str(tr.get("isActive", "1")),
-                "pubTime": now.get("pubTime"),
-                "fxLink": tr.get("fxLink") or lst.get("fxLink"),
-            })
-        except Exception:
-            pass  # 单条实况失败，保留列表基本信息，不阻断其余台风
-        out_storms.append(base)
+    """台风活动模块已停用和风上游：不再回源和风热带气旋接口，直接返回空态以省额度。
+    全球热带气旋走 Xweather（见 _gt_xw_get），不受此处影响。"""
     return {
         "ok": True,
-        "updateTime": lst.get("updateTime"),
-        "count": len(out_storms),
-        "storms": out_storms,
-        "fxLink": lst.get("fxLink"),
+        "updateTime": None,
+        "count": 0,
+        "storms": [],
+        "fxLink": None,
     }
 
 
@@ -1411,7 +1371,7 @@ def get_typhoon():
             _ty_stat["ok"] += 1
             _ty_stat["last_err"] = None
             out = dict(data)
-            out["source"] = "live"
+            out["source"] = "reserved" if not data.get("storms") else "live"
             return out
         except Exception as e:
             _ty_stat["calls"] += 1
