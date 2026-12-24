@@ -1315,7 +1315,8 @@ def get_weather(loc=None):
             else:
                 data = fetch_qweather(loc)
                 if plug.get("source") == "reserved":
-                    data["source"] = "reserved"
+                    # 预留源未启用：回退源有实况则标 live，空态才保留 reserved
+                    data["source"] = "reserved" if data.get("temp") is None else "live"
             _qw_cache[loc] = {"data": data, "ts": now}
             if len(_qw_cache) > _QW_MAX_CACHE:  # 淘汰最旧坐标
                 oldest = min(_qw_cache, key=lambda k: _qw_cache[k]["ts"])
