@@ -4967,7 +4967,7 @@ function aiErrText(d){
     upstream_error:"上游 AI 服务异常"
   };
   if(map[e]) return map[e];
-  const m=/^upstream_http_(\d+)$/.exec(e);
+  const m=/^upstream_http_(\\d+)$/.exec(e);
   if(m){
     const code=m[1];
     if(code==="401"||code==="403") return "上游密钥无效或无权限（HTTP "+code+"）";
