@@ -87,13 +87,6 @@ python3 serve.py  # 默认监听 80，需要 root；改 PORT=8080 可免 root �
 | `KIWI_TIMEOUT` | `6` | 单节点探活超时秒数 |
 | `DOMAINS_FILE` | `domains.json` | 到期看板清单，字段 name/host/port/domain；host 留空只查域名到期 |
 | `DOM_CACHE_TTL` | `21600` | 到期信息缓存秒数 |
-| `IN_TRIGGER_TOKEN` | 空 | 触发 `/api/indexnow` 的令牌，留空则接口关闭 |
-| `IN_KEY` | 空 | IndexNow 密钥，根目录需放同名 `{key}.txt` |
-| `IN_SITE` | `https://example.com` | 站点地址，IndexNow 提交时用 |
-| `IN_HOST` | `example.com` | 对应主机名，需与 `IN_SITE` 一致 |
-| `BING_API_KEY` | 空 | Bing 站长后台 API Key（Settings → API Access → API Key），留空则 Bing 直连接口关闭 |
-| `BING_SITE` | `https://example.com` | 已在 Bing 验证通过的站点地址 |
-| `BING_ENDPOINT` | `https://ssl.bing.com/webmaster/api.svc/json` | Bing 站长 API 基址，一般无需改 |
 | `DS_KEY` | 空 | DeepSeek API Key；后台「维护」页启用 AI 助手后生效，留空返回 503 |
 | `DS_HOST` | `https://api.deepseek.com` | AI 接口地址，可换第三方 OpenAI 兼容平台 |
 | `DS_MODEL` | `deepseek-chat` | 模型名，另可选 `deepseek-reasoner` |
@@ -236,7 +229,6 @@ systemctl restart dashy
 - `fonts/`：页面用的装饰字体。原版使用商业授权字体，未随源码分发；
   放一个 `fonts/huakang-girl.woff2` 进去即可恢复，或者改 `index.html`
   里的 `font-family` 换成任意系统字体
-- `BingSiteAuth.xml`、`{indexnow-key}.txt`：搜索引擎验证文件，换成你自己账号生成的
 - `.env`：所有密钥
 
 > `site.json` 入库的是示例配置（20 条公开站点）。你自己的真实导航条目在服务器上，
@@ -246,7 +238,7 @@ systemctl restart dashy
 
 - `ADMIN_PASS` 的默认值只是为了让服务能启动，**暴露到公网前必须改**
 - 面板默认只走 HTTP。挂到 CDN 后面时，源站可以只监听内网，回源协议按需配置
-- 天气、音乐、IndexNow 的 Key 都有免费额度，泄露只会消耗你的配额，但仍建议放进 `.env`
+- 天气、音乐的 Key 都有免费额度，泄露只会消耗你的配额，但仍建议放进 `.env`
 
 ## 技术栈
 

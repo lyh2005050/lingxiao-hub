@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """根据站点内部路由重新生成 sitemap.xml。
 
-与 serve.py 中 IN_URLS 的相对路径保持同步；
+与下方 ROUTES 路由清单保持同步；
 路由有增减时，运行本脚本即可更新 sitemap，由「自动提 PR」工作流检测变更并提 PR。
 """
 import pathlib

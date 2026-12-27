@@ -117,10 +117,6 @@ JM_LIMIT=12
 JM_CACHE_TTL=300
 QW_KEY=
 QW_HOST=devapi.qweather.com
-IN_KEY=
-IN_SITE=https://example.com
-IN_HOST=example.com
-IN_TRIGGER_TOKEN=
 ENVEOF
 chmod 600 $APP_DIR/.env"
     warn "$APP_DIR/.env 已生成，记得改 ADMIN_PASS 并填 API Key"
