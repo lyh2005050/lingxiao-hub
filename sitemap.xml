@@ -1,27 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://629.pw0769.site/</loc>
+    <loc>https://629.xiaoye.asia/</loc>
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://629.pw0769.site/about</loc>
+    <loc>https://629.xiaoye.asia/about</loc>
     <priority>0.6</priority>
   </url>
   <url>
-    <loc>https://629.pw0769.site/music</loc>
+    <loc>https://629.xiaoye.asia/music</loc>
     <priority>0.6</priority>
   </url>
   <url>
-    <loc>https://629.pw0769.site/list</loc>
+    <loc>https://629.xiaoye.asia/list</loc>
     <priority>0.5</priority>
   </url>
   <url>
-    <loc>https://629.pw0769.site/tracks</loc>
+    <loc>https://629.xiaoye.asia/tracks</loc>
     <priority>0.5</priority>
   </url>
   <url>
-    <loc>https://629.pw0769.site/jamendo</loc>
+    <loc>https://629.xiaoye.asia/jamendo</loc>
     <priority>0.5</priority>
   </url>
 </urlset>

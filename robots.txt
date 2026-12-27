@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /api/
 
-Sitemap: https://629.pw0769.site/sitemap.xml
+Sitemap: https://629.xiaoye.asia/sitemap.xml

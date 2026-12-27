@@ -36,7 +36,7 @@ alerting:
 endpoints:
   - name: main-site
     group: site
-    url: "https://629.pw0769.site"
+    url: "https://629.xiaoye.asia"
     interval: 1m
     conditions:
       - "[STATUS] == 200"

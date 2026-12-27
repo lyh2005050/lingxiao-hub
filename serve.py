@@ -694,7 +694,7 @@ DOMAINS_FILE = os.environ.get("DOMAINS_FILE", os.path.join(os.path.dirname(os.pa
 DOM_CACHE_TTL = int(os.environ.get("DOM_CACHE_TTL", "21600"))  # 到期信息变化慢，6 小时缓存
 DOM_RDAP = os.environ.get("DOM_RDAP", "https://rdap.org/domain/")
 DOM_DEFAULT = [
-    {"name": "凌霄中枢", "host": "629.pw0769.site", "port": 443, "domain": "pw0769.site"},
+    {"name": "凌霄中枢", "host": "629.xiaoye.asia", "port": 443, "domain": "xiaoye.asia"},
     {"name": "wch1.top", "host": "", "port": 0, "domain": "wch1.top"},
 ]
 

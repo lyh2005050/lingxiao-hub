@@ -6,7 +6,7 @@
 """
 import pathlib
 
-SITE = "https://629.pw0769.site"
+SITE = "https://629.xiaoye.asia"
 # (相对路径, 优先级)
 ROUTES = [
     ("/", 1.0),
