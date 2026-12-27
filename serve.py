@@ -1678,9 +1678,14 @@ def _xw_p(loc):
     return loc
 
 
-def _xw_norm_ob(r):
+def _xw_norm_ob(resp):
+    arr = resp if isinstance(resp, list) else [resp]
+    r = arr[0] if arr and isinstance(arr[0], dict) else {}
     ob = r.get("ob") or {}
     place = r.get("place") or {}
+    if not ob:
+        # 上游无可用观测站（warn_no_data / 空列表），如实返回空态，不抛异常。
+        return {"empty": True}
     return {
         "place": _xw_map_city(place.get("name") or place.get("city") or ""),
         "country": _xw_map(_XW_COUNTRY_CN, place.get("country") or ""),
@@ -1785,10 +1790,18 @@ def _xw_get(kind, path, query, ttl, norm, loc_key="default"):
             if not d.get("success"):
                 raise RuntimeError((d.get("error") or {}).get("description") or "xw error")
             data = norm(d.get("response"))
-            data["ok"] = True
-            _xw_cache[kind][loc_key] = {"data": data, "ts": now}
             st = _xw_stat[kind]
             st["calls"] += 1
+            if data.get("empty"):
+                # 上游无可用数据（如观测站未覆盖），记空态并短暂缓存，不伪造成功。
+                data["ok"] = False
+                data["source"] = "no_data"
+                _xw_cache[kind][loc_key] = {"data": data, "ts": now}
+                st["ok"] += 1
+                st["last_err"] = None
+                return dict(data)
+            data["ok"] = True
+            _xw_cache[kind][loc_key] = {"data": data, "ts": now}
             st["ok"] += 1
             st["last_err"] = None
             out = dict(data)
@@ -1809,7 +1822,8 @@ def _xw_get(kind, path, query, ttl, norm, loc_key="default"):
 
 def get_xw_obs(loc=None):
     loc = loc or QW_LOC
-    return _xw_get("obs", "/observations", {"p": _xw_p(loc)}, XW_OBS_TTL, _xw_norm_ob, loc)
+    # observations 端点坐标需放在路径段（:id action），不支持 ?p= 查询参数。
+    return _xw_get("obs", "/observations/%s" % _xw_p(loc), {}, XW_OBS_TTL, _xw_norm_ob, loc)
 
 
 def get_xw_fc(loc=None):
