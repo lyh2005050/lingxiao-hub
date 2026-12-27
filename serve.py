@@ -613,6 +613,8 @@ XW_OBS_TTL = int(os.environ.get("XW_OBS_TTL", "600"))
 XW_FC_TTL = int(os.environ.get("XW_FC_TTL", "1800"))
 XW_AIR_TTL = int(os.environ.get("XW_AIR_TTL", "3600"))
 XW_LT_TTL = int(os.environ.get("XW_LT_TTL", "300"))
+# 观测站在国内无覆盖（warn_no_data），实况观测固定走美国凤凰城站点；可用 XW_OBS_LOC 覆盖（经度,纬度）。
+XW_OBS_LOC = os.environ.get("XW_OBS_LOC", "-112.074,33.474")
 _xw_lock = threading.Lock()
 _xw_cache = {"obs": {}, "fc": {}, "air": {}, "lt": {}}  # 坐标 -> {"data":..., "ts":...}
 _xw_stat = {k: {"calls": 0, "ok": 0, "fail": 0, "last_err": None,
@@ -1821,7 +1823,8 @@ def _xw_get(kind, path, query, ttl, norm, loc_key="default"):
 
 
 def get_xw_obs(loc=None):
-    loc = loc or QW_LOC
+    # 观测站在国内无覆盖，实况固定走美国凤凰城站点，忽略前端传入的定位坐标。
+    loc = XW_OBS_LOC
     # observations 端点坐标需放在路径段（:id action），不支持 ?p= 查询参数。
     return _xw_get("obs", "/observations/%s" % _xw_p(loc), {}, XW_OBS_TTL, _xw_norm_ob, loc)
 
