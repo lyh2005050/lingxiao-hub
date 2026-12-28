@@ -1104,7 +1104,7 @@ function renderSiteAge(){
 renderSiteAge();
 
 // ====== 天气：固定兜底城市名；GPS 定位成功后按当前位置查询 ======
-const GEO = { name: "呼和浩特" };
+const GEO = { name: "内蒙古呼和浩特市" };
 let myPos = null;  // {lon,lat} 浏览器 GPS 坐标；null 时用后端固定坐标
 let headCity = ""; // IP 归属地城市（未定位兜底）
 let weatherReady = false; // 天气源已接入并返回实况；false 时定位项占位 --
@@ -1311,7 +1311,7 @@ function renderHeadGps(){
   if(!tag) return;
   if(!weatherReady){ tag.innerHTML = "📍 --"; return; }
   const label = myPos ? "GPS" : "固定";
-  const city = myPos ? "当前位置" : (headCity || GEO.name);
+  const city = myPos ? "当前位置" : GEO.name;
   tag.innerHTML = "📍 " + label + '<span class="hs-city"> · ' + esc(city) + "</span>";
 }
 function weatherQuery(){
