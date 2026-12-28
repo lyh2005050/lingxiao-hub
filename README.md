@@ -268,6 +268,28 @@ Python 3 标准库 `http.server`（`ThreadingHTTPServer`）、`hashlib`、`ssl`�
 3. workflow 自动还原签名密钥库、构建 `app-release.apk`，并上传为该 Release 的资产；
 4. 签名密钥库与密码只存 GitHub Secrets，不入库；本地不留 `key.properties`。
 
+## Windows 桌面壳（Electron）
+
+`electron-shell/` 是一个最小 Electron 远程壳：安装包只内嵌一个浏览器窗口，
+启动后加载线上站点，**不打包 Python 后端与接口服务**，天气、节点、统计等数据仍走服务器。
+
+- 链路：`.github/workflows/release-desktop.yml`，push 到 `v*` 标签或手动触发（workflow_dispatch）
+- 产物：NSIS 安装包 `凌霄中枢-<version>-setup.exe` 与便携版 `凌霄中枢-<version>-portable.exe`，x64
+- 手动触发产物名 `lingxiao-windows-exe`，保留 14 天；标签触发时自动挂到对应 GitHub Release
+- 应用 ID `asia.xiaoye.lingxiao`；站内链接留在窗口，站外链接交给系统默认浏览器
+- 改站点地址：编辑 `electron-shell/main.js` 里的 `SITE_URL`
+- 壳工程不参与本地构建，所有安装包都由 GitHub Actions（windows-latest）出包
+
+### 发版方式
+
+1. 在 `electron-shell/package.json` 里改 `version`；
+2. 提交并推上 main，然后打标签推送（与 APK 共用同一标签），例如：
+   ```bash
+   git tag v1.1.0
+   git push origin v1.1.0
+   ```
+3. workflow 在 windows runner 上 `npm ci` 后构建 NSIS 安装包与便携版，并上传为该 Release 的资产。
+
 ## 许可
 
 Apache License 2.0，允许商用。

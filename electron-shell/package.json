@@ -1,0 +1,42 @@
+{
+  "name": "lingxiao-desktop",
+  "productName": "凌霄中枢",
+  "version": "1.0.0",
+  "description": "凌霄中枢 Windows 桌面壳（内嵌 WebView 加载远程站点，不含后端）",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "asia.xiaoye.lingxiao",
+    "productName": "凌霄中枢",
+    "files": [
+      "main.js",
+      "resources/**/*"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "arch": [
+        "x64"
+      ],
+      "icon": "resources/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "artifactName": "凌霄中枢-${version}-setup.exe"
+    },
+    "portable": {
+      "artifactName": "凌霄中枢-${version}-portable.exe"
+    }
+  }
+}

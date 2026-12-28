@@ -1,0 +1,54 @@
+name: 发行版 Windows 桌面壳
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    name: 构建 Windows 安装包
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: electron-shell
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: electron-shell/package-lock.json
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 构建 NSIS 安装包与便携版
+        run: npm run build
+
+      - name: 列出产物
+        shell: bash
+        run: ls -la electron-shell/dist
+
+      - name: 挂到 Release（标签触发）
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: electron-shell/dist/*.exe
+          name: 凌霄中枢 ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          fail_on_unmatched_files: true
+
+      - name: 上传产物（手动触发）
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lingxiao-windows-exe
+          path: electron-shell/dist/*.exe
+          retention-days: 14

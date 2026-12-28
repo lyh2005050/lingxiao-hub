@@ -58,3 +58,8 @@ android-shell/key.properties
 android-shell/**/*.p12
 android-shell/**/*.jks
 android-shell/**/keystore.properties
+
+# Electron Windows 壳工程产物
+electron-shell/node_modules/
+electron-shell/dist/
+electron-shell/*.exe
