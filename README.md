@@ -245,6 +245,17 @@ systemctl restart dashy
 Python 3 标准库 `http.server`（`ThreadingHTTPServer`）、`hashlib`、`ssl`、`urllib`，
 前端原生 HTML/CSS/JS 无框架无构建，数据落 JSON 文件。
 
+## 安卓壳（APK）
+
+`android-shell/` 是一个最小 WebView 安卓壳：安装包只内嵌一个 WebView，
+启动后加载线上站点，**不打包 Python 后端与接口服务**，天气、节点、统计等数据仍走服务器。
+
+- 打包链路：`.github/workflows/apk-build.yml`，push 到 main、提 PR 或手动触发（workflow_dispatch）
+- 产物：debug APK，CI 产物名 `lingxiao-debug-apk`，路径 `android-shell/app/build/outputs/apk/debug/app-debug.apk`
+- 包名 `asia.xiaoye.lingxiao`，debug 包名带 `.debug` 后缀；最低 Android 7.0（minSdk 24）
+- 改站点地址：编辑 `android-shell/app/src/main/res/values/strings.xml` 里的 `site_url`
+- 壳工程不参与本地构建，所有 APK 都由 GitHub Actions 出包
+
 ## 许可
 
 Apache License 2.0，允许商用。

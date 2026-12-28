@@ -44,3 +44,11 @@ eq_history.json
 
 # 截图素材
 shot-home.png
+
+# 安卓壳工程构建产物
+android-shell/app/build/
+android-shell/build/
+android-shell/.gradle/
+android-shell/local.properties
+android-shell/*.apk
+android-shell/app/*.apk
