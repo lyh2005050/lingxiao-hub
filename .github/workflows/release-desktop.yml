@@ -34,7 +34,7 @@ jobs:
 
       - name: 列出产物
         shell: bash
-        run: ls -la electron-shell/dist
+        run: ls -la dist
 
       - name: 挂到 Release（标签触发）
         if: startsWith(github.ref, 'refs/tags/v')
