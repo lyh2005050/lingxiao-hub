@@ -13,8 +13,7 @@
         android:pathData="M54,28 L63,57 L54,65 L45,57 Z" />
 
     <path
-        android:fillColor="#ffd33d"
-        android:opacity="0.9"
+        android:fillColor="#E6ffd33d"
         android:pathData="M54,80 L45,51 L54,43 L63,51 Z" />
 
 </vector>
