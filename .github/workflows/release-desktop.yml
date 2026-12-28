@@ -29,8 +29,26 @@ jobs:
       - name: 安装依赖
         run: npm ci
 
-      - name: 构建 NSIS 安装包与便携版
+      - name: 还原代码签名证书
+        shell: bash
+        env:
+          WIN_CERT_BASE64: ${{ secrets.WIN_CERT_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          echo "$WIN_CERT_BASE64" | base64 -d > "$RUNNER_TEMP/win-codesign.p12"
+          echo "CSC_LINK=$RUNNER_TEMP/win-codesign.p12" >> "$GITHUB_ENV"
+          echo "CSC_KEY_PASSWORD=$WIN_CERT_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: 构建 NSIS 安装包与便携版（自动签名）
         run: npm run build
+
+      - name: 校验签名
+        shell: bash
+        run: |
+          for f in dist/*.exe; do
+            echo "== $f =="
+            powershell -NoProfile -Command "Get-AuthenticodeSignature (Resolve-Path '$f') | Select-Object Status,@{n='Subject';e={\$_.SignerCertificate.Subject}} | Format-List"
+          done
 
       - name: 列出产物
         shell: bash
