@@ -1836,7 +1836,7 @@ function renderGeo(d){
     return;
   }
   const loc=[d.country,d.region,d.city].filter(Boolean).join(" · ")||"—";
-  headCity=[d.city,d.region].filter(Boolean).join("")||"";
+  headCity=[d.city,d.region].filter(Boolean).join(" · ")||"";
   renderHeadGps();
   const rows=[
     ["IP", d.ip],

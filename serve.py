@@ -3210,6 +3210,66 @@ _GEO_MAX_CACHE = 30
 _IPV4_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
 _IPV6_RE = re.compile(r"^[0-9a-fA-F:]+$")
 
+# IP 归属地英文地名 → 中文（未命中回退原文，按需继续补充）
+_GEO_REGION_CN = {
+    "inner mongolia autonomous region": "内蒙古自治区",
+    "inner mongolia": "内蒙古自治区",
+    "beijing": "北京市",
+    "shanghai": "上海市",
+    "tianjin": "天津市",
+    "chongqing": "重庆市",
+    "guangdong": "广东省",
+    "zhejiang": "浙江省",
+    "jiangsu": "江苏省",
+    "shandong": "山东省",
+    "sichuan": "四川省",
+    "hubei": "湖北省",
+    "henan": "河南省",
+    "hebei": "河北省",
+    "fujian": "福建省",
+    "hunan": "湖南省",
+    "anhui": "安徽省",
+    "liaoning": "辽宁省",
+    "jilin": "吉林省",
+    "heilongjiang": "黑龙江省",
+    "shaanxi": "陕西省",
+    "shanxi": "山西省",
+    "gansu": "甘肃省",
+    "qinghai": "青海省",
+    "ningxia hui autonomous region": "宁夏回族自治区",
+    "xinjiang uyghur autonomous region": "新疆维吾尔自治区",
+    "xizang autonomous region": "西藏自治区",
+    "guangxi zhuang autonomous region": "广西壮族自治区",
+    "yunnan": "云南省",
+    "guizhou": "贵州省",
+    "jiangxi": "江西省",
+    "hainan": "海南省",
+}
+_GEO_CITY_CN = {
+    "baotou": "包头",
+    "hohhot": "呼和浩特",
+    "huhhot": "呼和浩特",
+    "beijing": "北京",
+    "shanghai": "上海",
+    "tianjin": "天津",
+    "chongqing": "重庆",
+    "sanya": "三亚",
+}
+
+
+def _geo_cn(table, val):
+    """按小写键查地名映射表；去掉通用后缀后再按核心词查；均未命中回退原文。"""
+    if val is None or val == "":
+        return ""
+    s = str(val).strip()
+    low = s.lower()
+    if low in table:
+        return table[low]
+    core = re.sub(r"\b(province|autonomous region|municipality|region)\b", "", low).strip()
+    if core and core in table:
+        return table[core]
+    return s
+
 
 def _valid_ip(ip):
     if not ip:
@@ -3263,12 +3323,15 @@ def fetch_geo(ip):
     conn = d.get("connection") or {}
     tz = d.get("timezone") or {}
     flag = d.get("flag") or {}
+    country = d.get("country") or ""
+    if country.strip().lower() == "china":
+        country = "中国"
     return {
         "ok": True,
         "ip": d.get("ip") or ip,
-        "country": d.get("country") or "",
-        "region": d.get("region") or "",
-        "city": d.get("city") or "",
+        "country": country,
+        "region": _geo_cn(_GEO_REGION_CN, d.get("region") or ""),
+        "city": _geo_cn(_GEO_CITY_CN, d.get("city") or ""),
         "flagEmoji": flag.get("emoji") or "",
         "isp": conn.get("isp") or conn.get("org") or "",
         "org": conn.get("org") or "",
