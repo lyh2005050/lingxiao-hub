@@ -31,10 +31,10 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "perMachine": false,
-      "artifactName": "凌霄中枢-${version}-setup.exe"
+      "artifactName": "lingxiao-desktop-${version}-setup.exe"
     },
     "portable": {
-      "artifactName": "凌霄中枢-${version}-portable.exe"
+      "artifactName": "lingxiao-desktop-${version}-portable.exe"
     }
   }
 }

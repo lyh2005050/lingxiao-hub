@@ -274,7 +274,7 @@ Python 3 标准库 `http.server`（`ThreadingHTTPServer`）、`hashlib`、`ssl`�
 启动后加载线上站点，**不打包 Python 后端与接口服务**，天气、节点、统计等数据仍走服务器。
 
 - 链路：`.github/workflows/release-desktop.yml`，push 到 `v*` 标签或手动触发（workflow_dispatch）
-- 产物：NSIS 安装包 `凌霄中枢-<version>-setup.exe` 与便携版 `凌霄中枢-<version>-portable.exe`，x64
+- 产物：NSIS 安装包 `lingxiao-desktop-<version>-setup.exe` 与便携版 `lingxiao-desktop-<version>-portable.exe`，x64（下载文件名用 ASCII，避免中文在 Release 名中被剥离）
 - 手动触发产物名 `lingxiao-windows-exe`，保留 14 天；标签触发时自动挂到对应 GitHub Release
 - 应用 ID `asia.xiaoye.lingxiao`；站内链接留在窗口，站外链接交给系统默认浏览器
 - 改站点地址：编辑 `electron-shell/main.js` 里的 `SITE_URL`
