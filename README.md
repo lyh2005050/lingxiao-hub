@@ -279,6 +279,7 @@ Python 3 标准库 `http.server`（`ThreadingHTTPServer`）、`hashlib`、`ssl`�
 - 应用 ID `asia.xiaoye.lingxiao`；站内链接留在窗口，站外链接交给系统默认浏览器
 - 改站点地址：编辑 `electron-shell/main.js` 里的 `SITE_URL`
 - 壳工程不参与本地构建，所有安装包都由 GitHub Actions（windows-latest）出包
+- 代码签名：CI 从 `WIN_CERT_BASE64` / `WIN_CERT_PASSWORD` 还原自签 p12，构建时自动 Authenticode 签名；当前为**自签**，他人端状态仍可能为不受信，对外免警告需更换 CA 证书
 
 ### 发版方式
 
