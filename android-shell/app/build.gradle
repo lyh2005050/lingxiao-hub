@@ -1,11 +1,9 @@
-import java.util.Properties
-
-def keyPropsFile = rootProject.file("key.properties")
-def hasReleaseKey = keyPropsFile.exists()
-
 plugins {
     id 'com.android.application'
 }
+
+def keyPropsFile = rootProject.file("key.properties")
+def hasReleaseKey = keyPropsFile.exists()
 
 android {
     namespace 'asia.xiaoye.lingxiao'
@@ -22,7 +20,7 @@ android {
     signingConfigs {
         if (hasReleaseKey) {
             release {
-                def props = new Properties()
+                def props = new java.util.Properties()
                 props.load(new FileInputStream(keyPropsFile))
                 storeFile file(props['storeFile'])
                 storePassword props['storePassword']
