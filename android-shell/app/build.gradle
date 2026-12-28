@@ -31,6 +31,13 @@ android {
     }
 }
 
+configurations.all {
+    // 旧版 kotlin-stdlib-jdk7/jdk8 与主 stdlib 类重复，统一由主 stdlib 提供。
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
+}
+
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.8.22'
 }
