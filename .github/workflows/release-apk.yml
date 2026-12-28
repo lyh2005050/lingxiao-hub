@@ -56,9 +56,8 @@ jobs:
         run: |
           set -e
           APK=android-shell/app/build/outputs/apk/release/app-release.apk
-          unzip -p "$APK" META-INF/*.RSA > /tmp/cert.rsa
-          openssl pkcs7 -inform DER -in /tmp/cert.rsa -print_certs \
-            | openssl x509 -noout -fingerprint -sha256
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | head -1)
+          "$APKSIGNER" verify --print-certs "$APK"
 
       - name: 发布 Release 并上传 APK
         uses: softprops/action-gh-release@v2
