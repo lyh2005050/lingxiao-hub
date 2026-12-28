@@ -1,3 +1,8 @@
+import java.util.Properties
+
+def keyPropsFile = rootProject.file("key.properties")
+def hasReleaseKey = keyPropsFile.exists()
+
 plugins {
     id 'com.android.application'
 }
@@ -14,6 +19,19 @@ android {
         versionName "1.0"
     }
 
+    signingConfigs {
+        if (hasReleaseKey) {
+            release {
+                def props = new Properties()
+                props.load(new FileInputStream(keyPropsFile))
+                storeFile file(props['storeFile'])
+                storePassword props['storePassword']
+                keyAlias props['keyAlias']
+                keyPassword props['keyPassword']
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix ".debug"
@@ -22,6 +40,9 @@ android {
         release {
             minifyEnabled false
             shrinkResources false
+            if (hasReleaseKey) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 

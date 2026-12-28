@@ -1,0 +1,69 @@
+name: 发行版签名 APK 发布
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: 构建并发布 Release APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: 还原签名密钥库
+        env:
+          KEYSTORE_BASE64: ${{ secrets.LINGXIAO_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.LINGXIAO_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.LINGXIAO_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.LINGXIAO_KEY_PASSWORD }}
+        run: |
+          set -e
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/lingxiao.p12"
+          {
+            echo "storeFile=$RUNNER_TEMP/lingxiao.p12"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > android-shell/key.properties
+          echo "key.properties 已生成（密钥库不入库）"
+
+      - name: 构建 Release 签名 APK
+        run: gradle :app:assembleRelease -p android-shell --no-daemon --stacktrace
+
+      - name: 核验签名指纹
+        run: |
+          set -e
+          APK=android-shell/app/build/outputs/apk/release/app-release.apk
+          unzip -p "$APK" META-INF/*.RSA > /tmp/cert.rsa
+          openssl pkcs7 -inform DER -in /tmp/cert.rsa -print_certs \
+            | openssl x509 -noout -fingerprint -sha256
+
+      - name: 发布 Release 并上传 APK
+        uses: softprops/action-gh-release@v2
+        with:
+          files: android-shell/app/build/outputs/apk/release/app-release.apk
+          name: 凌霄中枢 ${{ github.ref_name }}
+          tag_name: ${{ github.ref_name }}
+          fail_on_unmatched_files: true

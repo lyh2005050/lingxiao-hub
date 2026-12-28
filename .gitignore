@@ -52,3 +52,9 @@ android-shell/.gradle/
 android-shell/local.properties
 android-shell/*.apk
 android-shell/app/*.apk
+
+# 安卓 release 签名密钥与签名配置（不入库）
+android-shell/key.properties
+android-shell/**/*.p12
+android-shell/**/*.jks
+android-shell/**/keystore.properties
