@@ -8,6 +8,7 @@
     "start": "electron .",
     "build": "electron-builder --win --x64"
   },
+  "author": "lingxiao",
   "devDependencies": {
     "electron": "^33.4.11",
     "electron-builder": "^25.1.8"
@@ -23,9 +24,6 @@
       "target": [
         "nsis",
         "portable"
-      ],
-      "arch": [
-        "x64"
       ],
       "icon": "resources/icon.png"
     },
