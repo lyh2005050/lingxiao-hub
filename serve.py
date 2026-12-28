@@ -567,6 +567,8 @@ SENSE_KEY = os.environ.get("SENSE_KEY", "")          # 私钥
 SENSE_HOST = os.environ.get("SENSE_HOST", "https://api.seniverse.com").rstrip("/")
 SENSE_TTL = int(os.environ.get("SENSE_TTL", "1800"))  # 签名有效期秒，默认 30 分钟
 SENSE_TIMEOUT = float(os.environ.get("SENSE_TIMEOUT", "10"))
+# 鉴权方式：auto=签名优先，签名鉴权失败回退私钥直连；sig=仅签名；key=仅私钥直连
+SENSE_AUTH = os.environ.get("SENSE_AUTH", "auto").strip().lower()
 
 # ---- 三亚卡片：天气走 Xweather 固定坐标，海洋浪况/潮汐走 WeatherAPI marine.json ----
 SANYA_LOC = os.environ.get("SANYA_LOC", "109.51,18.25")  # 经度,纬度（海南三亚）
@@ -1067,11 +1069,13 @@ def _sense_loc(loc):
         return loc
 
 
-def _sense_get(path, query):
-    if not (SENSE_UID and SENSE_KEY):
-        raise RuntimeError("seniverse keys not configured")
+def _sense_request(path, query, sig=True):
+    """发起心知 v3 请求；sig=True 走公私钥签名，False 走私钥直连（key=）。"""
     q = dict(query)
-    q.update(_sense_sig())
+    if sig:
+        q.update(_sense_sig())
+    else:
+        q["key"] = SENSE_KEY
     qs = urllib.parse.urlencode(q)
     url = "%s/v3/%s?%s" % (SENSE_HOST, path.lstrip("/"), qs)
     req = urllib.request.Request(url, headers={"User-Agent": "dashy/1.0"})
@@ -1079,7 +1083,30 @@ def _sense_get(path, query):
         raw = r.read()
     if raw[:2] == b"\x1f\x8b":
         raw = gzip.decompress(raw)
-    data = json.loads(raw.decode("utf-8", "ignore") or "{}")
+    return json.loads(raw.decode("utf-8", "ignore") or "{}")
+
+
+def _sense_get(path, query):
+    if not (SENSE_UID and SENSE_KEY):
+        raise RuntimeError("seniverse keys not configured")
+    use_sig = SENSE_AUTH != "key"
+    data = None
+    if use_sig:
+        try:
+            data = _sense_request(path, query, sig=True)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "ignore")
+            code = ""
+            try:
+                code = json.loads(body).get("status_code", "")
+            except Exception:
+                pass
+            # 仅签名/参数类鉴权错误时回退私钥直连；额度超限等其它错误直接抛出
+            if SENSE_AUTH == "sig" or code not in ("AP010001", "AP010004"):
+                raise
+            data = _sense_request(path, query, sig=False)
+    else:
+        data = _sense_request(path, query, sig=False)
     res = (data.get("results") or [None])[0]
     if not res:
         raise RuntimeError("seniverse empty result: " + str(data.get("status") or data)[:120])
