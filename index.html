@@ -1311,7 +1311,7 @@ function renderHeadGps(){
   if(!tag) return;
   if(!weatherReady){ tag.innerHTML = "📍 --"; return; }
   const label = myPos ? "GPS" : "固定";
-  const city = myPos ? "当前位置" : GEO.name;
+  const city = myPos ? "当前位置" : (headCity || GEO.name);
   tag.innerHTML = "📍 " + label + '<span class="hs-city"> · ' + esc(city) + "</span>";
 }
 function weatherQuery(){
@@ -1343,7 +1343,7 @@ async function loadWeather(){
       return;
     }
     const icon = emojiOf(j.icon, j.text || "");
-    const label = myPos ? "当前位置" : GEO.name;
+    const label = myPos ? "当前位置" : (headCity || GEO.name);
     const posTag = myPos ? "📍 GPS" : "📍 固定";
     const cond = j.text || "";
     el.innerHTML = '<span class="w-icon">' + icon + "</span>" +
